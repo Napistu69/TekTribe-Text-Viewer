@@ -9,7 +9,7 @@ import sys
 
 def diagnose(out_path=None):
     from text_viewer import APP_VERSION, config
-    from text_viewer import highlight
+    from text_viewer import highlight, render
     from text_viewer.settings import Settings
 
     s = Settings.load()
@@ -23,6 +23,7 @@ def diagnose(out_path=None):
               "languages": len(highlight.language_choices()), "drag_and_drop": dnd,
               "python_highlight_check": [t for t, _, _ in highlight.iter_tag_ranges(
                   "def f(): return 1", highlight.lexer_for_language("Python"))][:3],
+              "markdown_render_check": sorted({seg.block[0] for seg in render.render_text("# Hi\n\n- a\n- **b**\n\n```py\nx = 1\n```\n")}),
               "theme": s.theme, "restore_session": s.restore_session}
     text = json.dumps(report, indent=2, ensure_ascii=False)
     if out_path:

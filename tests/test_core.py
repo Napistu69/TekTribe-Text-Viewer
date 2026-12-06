@@ -506,6 +506,20 @@ class HonestyTests(unittest.TestCase):
             self.assertNotIn("gh release", text, name)
             self.assertNotIn("contents: write", text, name)
 
+    def test_diagnose_proves_the_markdown_renderer_is_present(self):
+        """The packaged exe is checked with --diagnose; it must show the Markdown parser really ran."""
+        import contextlib, importlib.util, io, json
+        spec = importlib.util.spec_from_file_location("tv_app", os.path.join(ROOT, "app.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            mod.diagnose()
+        kinds = json.loads(buf.getvalue())["markdown_render_check"]
+        self.assertIn("h1", kinds)
+        self.assertIn("li", kinds)
+        self.assertIn("code", kinds)
+
     def test_licence_is_mit_with_tektribe_copyright(self):
         with open(os.path.join(ROOT, "LICENSE"), encoding="utf-8") as fh:
             text = fh.read()
