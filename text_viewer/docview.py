@@ -1,0 +1,825 @@
+"""One open file: a read-only text area with line numbers, a notice bar, colouring and find.
+
+A DocView never writes to the file it shows. It reads on a helper thread, fills the text area in small
+slices so the window stays responsive for big files, and colours the text in the background.
+"""
+from __future__ import annotations
+
+import bisect
+import os
+import re
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk
+
+from . import highlight as H
+from . import reader
+from . import theme as T
+from .reader import MB, LoadedText, ViewerError
+from .scaling import hair, px
+
+INSERT_CHUNK = 300_000          # characters per slice while filling the text area
+HL_BUDGET = 0.022               # seconds of colouring work per slice
+FIND_CAP = 10_000
+FIND_SECONDS = 0.25
+BLOCK_LINES = 4000
+_ASTRAL = re.compile("[\U00010000-\U0010ffff]")
+LOADING, READY, BINARY, ERROR = "loading", "ready", "binary", "error"
+
+
+def path_key(path: str) -> str:
+    """Identity of a file for 'is it already open?' checks."""
+    try:
+        return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+    except OSError:
+        return os.path.normcase(os.path.abspath(path))
+
+
+class DocView(tk.Frame):
+    def __init__(self, parent, app, path: str):
+        super().__init__(parent, bg=T.VOID_PANEL)
+        self.app = app
+        self.path = os.path.abspath(path)
+        self.key = path_key(path)
+        self.state = LOADING
+        self.info: LoadedText | None = None
+        self.error_text = ""
+        self.syntax_on = app.settings.default_view == "syntax"
+        self.language = H.AUTO
+        self.detected = H.PLAIN
+        self.wrap = bool(app.settings.word_wrap)
+        self.stamp: tuple | None = None
+        self.progress = ""                      # short text for the status bar: "Loading 40%", "Colouring 12%"
+        self.big_plain = False                  # opened in plain view because it is over the colour size limit
+        self.closed = False
+        self._afters: dict = {}
+        self._job: dict | None = None
+        self._src: str | None = None            # text being inserted / coloured, dropped afterwards
+        self._li: H.LineIndex | None = None
+        self._hl_gen = None
+        self._hl_done = False
+        self._hl_total = 1
+        self._hl_last_paint = 0.0
+        self._find_pos = "1.0"
+        self._find_starts: list = []
+        self._gutter_job = None
+        self._changed_stamp: tuple | None = None
+        self._missing_noted = False
+        self._force_text = False
+        self._xrange = (0.0, 1.0)
+        self._build()
+        self.restyle()
+
+    # ------------------------------------------------------------------ widgets
+    def _build(self):
+        self.banner_frame = tk.Frame(self, bg=T.VOID_RAISED)
+        self.body = tk.Frame(self, bg=T.VOID_PANEL)
+        self.body.pack(side="top", fill="both", expand=True)
+        self.gutter = tk.Canvas(self.body, width=px(40), highlightthickness=0, bd=0, bg=T.VOID)
+        self.vsb = ttk.Scrollbar(self.body, orient="vertical", command=self._yview)
+        self.hsb = ttk.Scrollbar(self.body, orient="horizontal")
+        self.text = tk.Text(self.body, wrap="word" if self.wrap else "none", undo=False, state="disabled",
+                            borderwidth=0, highlightthickness=0, padx=px(8), pady=px(4), cursor="xterm",
+                            exportselection=False, takefocus=True, font=self.app.f_text,
+                            yscrollcommand=self._on_yscroll, xscrollcommand=self._on_xscroll)
+        self.hsb.configure(command=self.text.xview)
+        self.panel = tk.Frame(self.body, bg=T.VOID_PANEL)           # shown instead of the text for binary / error
+        self.vsb.pack(side="right", fill="y")
+        self.hsb.pack(side="bottom", fill="x")
+        self.gutter.pack(side="left", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        for tag in H.TAG_NAMES:
+            self.text.tag_configure(H.SYN_PREFIX + tag)
+        for name in ("find_all", "find_cur", "goto", "sel"):
+            self.text.tag_configure(name)
+        for name in ("find_all", "goto", "find_cur", "sel"):
+            self.text.tag_raise(name)
+        t = self.text
+        t.bind("<Button-1>", self._click, add="+")
+        t.bind("<ButtonRelease-1>", lambda e: self._notify(), add="+")
+        t.bind("<KeyRelease>", lambda e: self._notify(), add="+")
+        t.bind("<Control-a>", self._select_all)
+        t.bind("<Control-A>", self._select_all)
+        t.bind("<Configure>", lambda e: self.schedule_gutter())
+        for seq, d in (("<Control-MouseWheel>", None), ("<Control-Button-4>", 1), ("<Control-Button-5>", -1)):
+            t.bind(seq, lambda e, d=d: self._zoom_wheel(e, d))
+
+    def restyle(self):
+        """Apply the current theme and fonts. Safe to call any time (settings changes, theme switch)."""
+        p = T.active()
+        self.configure(bg=T.VOID_PANEL)
+        self.body.configure(bg=T.VOID_PANEL)
+        self.panel.configure(bg=T.VOID_PANEL)
+        self.text.configure(bg=T.VOID_PANEL, fg=T.TEXT, insertbackground=T.CYAN, selectbackground=T.TEAL_DIM,
+                            selectforeground=T.ICE, inactiveselectbackground=T.TEAL_DIM, font=self.app.f_text,
+                            padx=px(8), pady=px(4))
+        self.gutter.configure(bg=T.VOID)
+        self.text.tag_configure("find_all", background=T.mix(T.AMBER, T.VOID_PANEL, 0.62))
+        self.text.tag_configure("find_cur", background=T.GOLD, foreground=T.TEXT_ON_GOLD)
+        self.text.tag_configure("goto", background=T.TEAL_DIM)
+        self.text.tag_configure("sel", background=T.TEAL_DIM, foreground=T.ICE)
+        self._apply_syntax_tags()
+        self.banner_frame.configure(bg=T.VOID_RAISED)
+        self._relayout()
+        self._paint_banner()
+        self._paint_panel()
+        self.schedule_gutter()
+
+    def _apply_syntax_tags(self):
+        cols = H.syntax_colours(T.active(), T.VOID_PANEL)
+        for tag in H.TAG_NAMES:
+            on = self.syntax_on
+            self.text.tag_configure(H.SYN_PREFIX + tag, foreground=cols[tag] if on else "")
+
+    def _relayout(self):
+        """Show the right parts: text + gutter + scrollbars, or the notice panel."""
+        if self.state in (BINARY, ERROR):
+            self.gutter.pack_forget()
+            self.text.pack_forget()
+            self.vsb.pack_forget()
+            self.hsb.pack_forget()
+            self.panel.pack(fill="both", expand=True)
+            return
+        self.panel.pack_forget()
+        self.vsb.pack_forget()
+        self.hsb.pack_forget()
+        self.gutter.pack_forget()
+        self.text.pack_forget()
+        self.vsb.pack(side="right", fill="y")
+        if self.app.settings.line_numbers:
+            self.gutter.pack(side="left", fill="y")
+        self.text.pack(side="left", fill="both", expand=True)
+        self._place_hsb()
+
+    def _place_hsb(self):
+        """The sideways scrollbar shows only when lines are wider than the window (and wrap is off)."""
+        if getattr(self, "_placing_hsb", False):
+            return
+        need = not self.wrap and self._xrange[1] - self._xrange[0] < 0.999
+        mapped = bool(self.hsb.winfo_manager())
+        if need == mapped:
+            return
+        self._placing_hsb = True
+        try:
+            if need:
+                anchor = self.gutter if self.gutter.winfo_manager() else self.text
+                self.hsb.pack(side="bottom", fill="x", before=anchor)
+            else:
+                self.hsb.pack_forget()
+        finally:
+            self._placing_hsb = False
+
+    # ------------------------------------------------------------------ banner and panel
+    def banner(self, text: str, buttons=(), warn=False, key: str = ""):
+        self._banner = (text, tuple(buttons), warn, key)
+        self._paint_banner()
+
+    def clear_banner(self, key: str | None = None):
+        cur = getattr(self, "_banner", None)
+        if cur and (key is None or cur[3] == key):
+            self._banner = None
+            self._paint_banner()
+
+    def _paint_banner(self):
+        for w in self.banner_frame.winfo_children():
+            w.destroy()
+        cur = getattr(self, "_banner", None)
+        if not cur:
+            self.banner_frame.pack_forget()
+            return
+        from .widgets import FlatButton
+        text, buttons, warn, _key = cur
+        bg, fg = (T.PILL_WARN_BG, T.PILL_WARN_FG) if warn else (T.VOID_RAISED, T.TEXT)
+        self.banner_frame.configure(bg=bg, highlightthickness=hair(), highlightbackground=T.VOID_LINE)
+        tk.Label(self.banner_frame, text=text, bg=bg, fg=fg, font=self.app.f_small, anchor="w", justify="left",
+                 wraplength=px(900)).pack(side="left", padx=px(12), pady=px(6))
+        FlatButton(self.banner_frame, "✕", lambda: self.clear_banner(), kind="bare", font=self.app.f_small, padx=8,
+                   pady=2).pack(side="right", padx=px(6))
+        for label, cmd in reversed(buttons):
+            FlatButton(self.banner_frame, label, cmd, font=self.app.f_small, padx=10, pady=3).pack(
+                side="right", padx=(0, px(6)))
+        self.banner_frame.pack(side="top", fill="x", before=self.body)
+
+    def _paint_panel(self):
+        for w in self.panel.winfo_children():
+            w.destroy()
+        if self.state not in (BINARY, ERROR):
+            return
+        from .widgets import FlatButton
+        box = tk.Frame(self.panel, bg=T.VOID_PANEL)
+        box.place(relx=0.5, rely=0.4, anchor="center")
+        name = os.path.basename(self.path)
+        if self.state == BINARY:
+            title = "This doesn't look like a text file"
+            msg = (f"“{name}” looks like {self.info.binary_kind}. Showing it as text would just be noise, "
+                   "so it was not opened.\nNothing was changed.")
+        else:
+            title = "Couldn't open this file"
+            msg = self.error_text
+        tk.Label(box, text=title, bg=T.VOID_PANEL, fg=T.GOLD, font=self.app.f_title).pack(pady=(0, px(8)))
+        tk.Label(box, text=msg, bg=T.VOID_PANEL, fg=T.TEXT, font=self.app.f_body, wraplength=px(560),
+                 justify="center").pack()
+        row = tk.Frame(box, bg=T.VOID_PANEL)
+        row.pack(pady=px(14))
+        if self.state == BINARY:
+            FlatButton(row, "Show as text anyway", self.show_binary_as_text, kind="secondary",
+                       font=self.app.f_btn).pack(side="left", padx=px(6))
+        else:
+            FlatButton(row, "Try again", self.reload, kind="primary", font=self.app.f_btn).pack(side="left", padx=px(6))
+
+    # ------------------------------------------------------------------ loading
+    def load(self, force_text: bool = False):
+        """Read the file on a helper thread, then fill the text area in slices."""
+        self._force_text = force_text
+        self.state = LOADING
+        self.progress = "Loading…"
+        self._cancel_hl()
+        self._set_text("")
+        self._relayout()
+        self._paint_panel()
+        job = self._job = {"done": False, "info": None, "error": None}
+        limit = reader.MAX_LOAD_BYTES
+
+        def work():
+            try:
+                job["info"] = reader.load_file(self.path, limit, force_text=force_text)
+            except ViewerError as exc:
+                job["error"] = str(exc)
+            except Exception as exc:                       # never let a helper thread die silently
+                job["error"] = f"Something unexpected went wrong while reading the file ({exc.__class__.__name__})."
+            job["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        self._later("poll", 15, lambda: self._poll_load(job))
+        self._notify()
+
+    def _poll_load(self, job):
+        if self.closed or job is not self._job:
+            return
+        if not job["done"]:
+            self._later("poll", 20, lambda: self._poll_load(job))
+            return
+        if job["error"]:
+            self.state, self.error_text, self.progress = ERROR, job["error"], ""
+            self.info = None
+            self._relayout()
+            self._paint_panel()
+            self._notify()
+            return
+        info: LoadedText = job["info"]
+        self.info = info
+        self.stamp = info.stamp
+        self._changed_stamp = None
+        self._missing_noted = False
+        if info.binary:
+            self.state, self.progress = BINARY, ""
+            self._relayout()
+            self._paint_panel()
+            self._notify()
+            return
+        self.detected = H.detect_language(self.path, info.text[:4096])
+        self._ends_nl = info.text.endswith("\n")
+        self._chars = len(info.text)
+        self._src = info.text
+        self._insert_pos = 0
+        self._body = info.text[:-1] if self._ends_nl else info.text
+        info.text = ""                              # the text now lives in the widget; don't keep a second copy
+        self._set_text("")
+        self._relayout()
+        self._paint_panel()
+        self._insert_slice()
+
+    def _set_text(self, s: str):
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        if s:
+            self.text.insert("1.0", s)
+        self.text.configure(state="disabled")
+        self._find_pos = "1.0"
+        self.text.tag_remove("find_all", "1.0", "end")
+        self.text.tag_remove("find_cur", "1.0", "end")
+
+    def _insert_slice(self):
+        if self.closed:
+            return
+        body, pos = self._body, self._insert_pos
+        end = min(len(body), pos + INSERT_CHUNK)
+        if end < len(body):
+            nl = body.find("\n", end)
+            end = len(body) if nl == -1 else nl + 1
+        self.text.configure(state="normal")
+        self.text.insert("end", body[pos:end])
+        self.text.configure(state="disabled")
+        self._insert_pos = end
+        if end < len(body):
+            self.progress = f"Loading {end * 100 // max(1, len(body))}%"
+            self._notify(light=True)
+            self._later("insert", 1, self._insert_slice)
+            return
+        self._body = ""
+        self._finish_load()
+
+    def _finish_load(self):
+        self.state = READY
+        self.progress = ""
+        info = self.info
+        self.text.mark_set("insert", "1.0")
+        for note in info.notes:
+            self.banner(note, warn=True, key="note")
+        limit = self.app.settings.syntax_limit_mb * MB
+        self.big_plain = self._chars > limit
+        if self.big_plain and self.syntax_on and not self._force_text:
+            self.syntax_on = False
+            mb = self._chars / MB
+            self.banner(f"Big file ({mb:.0f} MB): opened in plain view so it stays quick. Click Syntax to colour it "
+                        "anyway (this can take a while).", buttons=[("Colour it anyway", lambda: self.set_syntax(True))],
+                        key="big")
+        self._apply_syntax_tags()
+        self.schedule_gutter()
+        if self.syntax_on:
+            self._start_highlight()
+        else:
+            self._release_source()
+        self._notify()
+        self.app.on_doc_ready(self)
+
+    def reload(self):
+        """Read the file again, keeping the scroll position (or following the end if you were at the end)."""
+        frac = self.text.yview()
+        at_end = frac[1] >= 0.999 and frac[0] > 0
+        insert = self.text.index("insert")
+        self.clear_banner()
+        self._changed_stamp = None
+        self.load(force_text=self._force_text)
+        self._restore = (frac[0], at_end, insert)
+        self._later("restore", 10, self._restore_when_ready)
+
+    def _restore_when_ready(self):
+        if self.closed:
+            return
+        if self.state in (LOADING,):
+            self._later("restore", 30, self._restore_when_ready)
+            return
+        frac, at_end, insert = self._restore
+        if self.state == READY:
+            if at_end:
+                self.text.see("end")
+                self.text.yview_moveto(1.0)
+            else:
+                self.text.yview_moveto(frac)
+                try:
+                    self.text.mark_set("insert", insert)
+                except tk.TclError:
+                    pass
+
+    def show_binary_as_text(self):
+        self.load(force_text=True)
+
+    # ------------------------------------------------------------------ colouring
+    def effective_language(self) -> str:
+        return self.detected if self.language == H.AUTO else self.language
+
+    def set_syntax(self, on: bool):
+        if self.state != READY and self.state != LOADING:
+            self.syntax_on = on
+            return
+        self.syntax_on = on
+        self.clear_banner("big")
+        self._apply_syntax_tags()
+        if on:
+            self._start_highlight()
+        else:
+            self._pause_hl()
+        self._notify()
+
+    def set_language(self, name: str):
+        self.language = name or H.AUTO
+        if self.state == READY:
+            self._reset_highlight()
+            if self.syntax_on:
+                self._start_highlight()
+        self._notify()
+
+    def _reset_highlight(self):
+        self._cancel_hl()
+        for tag in H.TAG_NAMES:
+            self.text.tag_remove(H.SYN_PREFIX + tag, "1.0", "end")
+
+    def _cancel_hl(self):
+        self._cancel("hl")
+        self._hl_gen = None
+        self._hl_done = False
+        self._li = None
+
+    def _pause_hl(self):
+        self._cancel("hl")
+        if self._hl_gen is not None:
+            self.progress = ""
+
+    def _release_source(self):
+        if self._hl_gen is None:
+            self._src = None
+            self._li = None
+
+    def _start_highlight(self):
+        if self._hl_done or self.state != READY:
+            return
+        if self._hl_gen is not None:                    # paused earlier: carry on
+            self._later("hl", 1, self._hl_tick)
+            return
+        lexer = H.lexer_for_language(self.effective_language())
+        if lexer is None:
+            self._hl_done = True
+            self._src = None
+            return
+        if self._src is None:
+            src = self.text.get("1.0", "end-1c")
+        else:
+            src = self._src[:-1] if self._ends_nl else self._src
+        self._src = src
+        self._li = H.LineIndex(src)
+        self._hl_total = max(1, len(src))
+        self._hl_gen = H.iter_tag_ranges(src, lexer)
+        self._hl_last_paint = 0.0
+        self._later("hl", 1, self._hl_tick)
+
+    def _hl_tick(self):
+        if self.closed or self._hl_gen is None or not self.syntax_on:
+            return
+        t0 = time.perf_counter()
+        batch: dict[str, list] = {}
+        at = self._li.at
+        last_end = 0
+        finished = False
+        n = 0
+        try:
+            while True:
+                try:
+                    tag, s, e = next(self._hl_gen)
+                except StopIteration:
+                    finished = True
+                    break
+                except Exception:                       # a lexer bug must never break the viewer
+                    finished = True
+                    break
+                batch.setdefault(H.SYN_PREFIX + tag, []).extend((at(s), at(e)))
+                last_end = e
+                n += 1
+                if n % 64 == 0 and time.perf_counter() - t0 > HL_BUDGET:
+                    break
+        finally:
+            for name, idx in batch.items():
+                for i in range(0, len(idx), 4000):
+                    self.text.tag_add(name, *idx[i:i + 4000])
+        if finished:
+            self._hl_gen, self._hl_done, self._li, self._src = None, True, None, None
+            self.progress = ""
+            self._notify()
+            return
+        now = time.perf_counter()
+        if now - self._hl_last_paint > 0.3:
+            self.progress = f"Colouring {min(99, last_end * 100 // self._hl_total)}%"
+            self._hl_last_paint = now
+            self._notify(light=True)
+        self._later("hl", 6, self._hl_tick)
+
+    def highlight_idle(self) -> bool:
+        """True when loading and colouring have both finished (or colouring is off). For tests and screenshots."""
+        return self.state != LOADING and (self._hl_gen is None or not self.syntax_on)
+
+    # ------------------------------------------------------------------ view options
+    def set_wrap(self, on: bool):
+        self.wrap = bool(on)
+        self.text.configure(wrap="word" if on else "none")
+        self._relayout()
+        self.schedule_gutter()
+        self._notify()
+
+    def on_options_changed(self):
+        """Settings changed line numbers or fonts."""
+        self._relayout()
+        self.schedule_gutter()
+
+    # ------------------------------------------------------------------ line numbers
+    def total_lines(self) -> int:
+        try:
+            return int(self.text.index("end-1c").split(".")[0])
+        except (tk.TclError, ValueError):
+            return 1
+
+    def schedule_gutter(self):
+        # Do not queue another draw while a draw is already running: changing the gutter width
+        # fires the text widget's <Configure>, which would otherwise reschedule forever.
+        if self._gutter_job is None and not self.closed and not getattr(self, "_drawing_gutter", False):
+            # after() not after_idle: tests (and our own wait) call update(), which would
+            # immediately rerun an idle handler in a tight loop if anything retriggers a draw.
+            self._gutter_job = self.after(16, self._draw_gutter)
+
+    def _draw_gutter(self):
+        self._gutter_job = None
+        if self.closed or not self.app.settings.line_numbers:
+            return
+        self._drawing_gutter = True
+        try:
+            self._draw_gutter_body()
+        finally:
+            self._drawing_gutter = False
+
+    def _draw_gutter_body(self):
+        g = self.gutter
+        total = self.total_lines()
+        font = self.app.f_text
+        width = font.measure("0" * max(3, len(str(total)))) + px(18)
+        if getattr(self, "_gutter_width", None) != width:
+            self._gutter_width = width
+            g.configure(width=width)
+        g.delete("all")
+        fg = T.mix(T.TEXT_MUTED, T.VOID, 0.2)
+        height = self.text.winfo_height()
+        idx = self.text.index("@0,0")
+        guard = 0
+        while guard < 400:
+            guard += 1
+            info = self.text.dlineinfo(idx)
+            if info is None:
+                break
+            x, y, w, h, base = info
+            if y >= height:
+                break
+            if idx.endswith(".0"):
+                g.create_text(width - px(8), y + h // 2, text=idx.split(".")[0], anchor="e", fill=fg, font=font)
+            nxt = self.text.index(f"{idx} +1display lines")
+            if nxt == idx:
+                break
+            idx = self.text.index(f"{nxt} display linestart")
+
+    def _on_yscroll(self, first, last):
+        self.vsb.set(first, last)
+        self.schedule_gutter()
+
+    def _on_xscroll(self, first, last):
+        self.hsb.set(first, last)
+        rng = (float(first), float(last))
+        if rng != self._xrange:
+            self._xrange = rng
+            self._later("hsb", 16, self._place_hsb)
+
+    def _yview(self, *args):
+        self.text.yview(*args)
+
+    # ------------------------------------------------------------------ cursor, selection, copy
+    def _click(self, event):
+        self.text.focus_set()
+
+    def _select_all(self, _e=None):
+        self.text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def _zoom_wheel(self, event, d):
+        up = d == 1 if d is not None else event.delta > 0
+        self.app.zoom(1 if up else -1)
+        return "break"
+
+    def cursor_pos(self) -> tuple[int, int]:
+        line, col = self.text.index("insert").split(".")
+        return int(line), int(col) + 1
+
+    def selection(self) -> str:
+        if self.text.tag_ranges("sel"):
+            return self.text.get("sel.first", "sel.last")
+        return ""
+
+    def whole_text(self) -> str:
+        return self.text.get("1.0", "end-1c")
+
+    def goto_line(self, n: int) -> int:
+        total = self.total_lines()
+        n = max(1, min(total, int(n)))
+        self.text.mark_set("insert", f"{n}.0")
+        self.text.see(f"{n}.0")
+        self.text.tag_remove("goto", "1.0", "end")
+        self.text.tag_add("goto", f"{n}.0", f"{n}.0 lineend +1c")
+        self._cancel("goto")
+        self._later("goto", 1400, lambda: self.text.tag_remove("goto", "1.0", "end"))
+        self.schedule_gutter()
+        self._notify()
+        return n
+
+    # ------------------------------------------------------------------ find
+    # Searching is done here in Python, in blocks of lines fetched from the text area. Tk's own search can
+    # crash the whole program on text that contains emoji, so it is not used.
+    def clear_find(self):
+        self.text.tag_remove("find_all", "1.0", "end")
+        self.text.tag_remove("find_cur", "1.0", "end")
+        self._find_starts = []
+
+    @staticmethod
+    def _regex(query: str, match_case: bool):
+        query = (query or "").splitlines()[0] if query else ""
+        if not query:
+            return None
+        return re.compile(re.escape(query), 0 if match_case else re.IGNORECASE)
+
+    def _blocks(self, first: int, last: int, forward: bool = True):
+        """Yield (first line number, text of those lines) for lines first..last inclusive, BLOCK_LINES at a time."""
+        if forward:
+            a = first
+            while a <= last:
+                b = min(last, a + BLOCK_LINES - 1)
+                yield a, self.text.get(f"{a}.0", f"{b}.0 lineend")
+                a = b + 1
+        else:
+            b = last
+            while b >= first:
+                a = max(first, b - BLOCK_LINES + 1)
+                yield a, self.text.get(f"{a}.0", f"{b}.0 lineend")
+                b = a - 1
+
+    @staticmethod
+    def _hits(rx, block: str, first_line: int):
+        """Yield (line, tk column, tk length) for every match in a block, in order."""
+        astral = bool(_ASTRAL.search(block))
+        line, pos = first_line, 0
+        for m in rx.finditer(block):
+            st = m.start()
+            line += block.count("\n", pos, st)
+            pos = st
+            ls = block.rfind("\n", 0, st) + 1
+            col, length = st - ls, m.end() - st
+            if astral:
+                col += len(_ASTRAL.findall(block, ls, st))
+                length += len(_ASTRAL.findall(block, st, m.end()))
+            yield line, col, length
+
+    def find_all(self, query: str, match_case: bool) -> tuple[int, bool]:
+        """Mark every match (when there are not too many). -> (count, capped)."""
+        self.text.tag_remove("find_all", "1.0", "end")
+        self._find_starts = []
+        rx = self._regex(query, match_case)
+        if rx is None:
+            return 0, False
+        total = self.total_lines()
+        n, capped, t0 = 0, False, time.perf_counter()
+        spans = []
+        for first, block in self._blocks(1, total):
+            for line, col, length in self._hits(rx, block, first):
+                spans.append((line, col, length))
+                n += 1
+                if n >= FIND_CAP:
+                    capped = True
+                    break
+            if capped or time.perf_counter() - t0 > FIND_SECONDS:
+                capped = capped or first + BLOCK_LINES <= total
+                break
+        self._find_starts = [(l, c) for l, c, _ in spans]
+        if n <= 2000:
+            flat = []
+            for l, c, ln in spans:
+                flat += [f"{l}.{c}", f"{l}.{c + ln}"]
+            for i in range(0, len(flat), 4000):
+                self.text.tag_add("find_all", *flat[i:i + 4000])
+        return n, capped
+
+    def _scan(self, rx, forward: bool, line: int, col: int, wrap: bool = False):
+        """First match after (forward) or before (backward) the position (line, tk column). -> (line, col, length) or None."""
+        total = self.total_lines()
+        if forward:
+            if not wrap:
+                spans = ((line, total, line, col), (line + 1, total, None, None)) if line < total else ((line, total, line, col),)
+            else:
+                spans = ((1, line, None, None),)
+        else:
+            if not wrap:
+                spans = ((1, line, line, col),)
+            else:
+                spans = ((line, total, None, None),)
+        for first, last, edge_line, edge_col in spans:
+            for a, block in self._blocks(first, last, forward):
+                hits = list(self._hits(rx, block, a))
+                if forward:
+                    for ln, c, length in hits:
+                        if edge_line is not None and ln == edge_line and c < edge_col:
+                            continue
+                        return ln, c, length
+                else:
+                    for ln, c, length in reversed(hits):
+                        if edge_line is not None and ln == edge_line and c >= edge_col:
+                            continue
+                        return ln, c, length
+        return None
+
+    def find(self, query: str, forward: bool = True, match_case: bool = False, stay: bool = False) -> tuple[bool, bool]:
+        """Go to the next/previous match. -> (found, wrapped). `stay` re-searches from the current match (typing)."""
+        rx = self._regex(query, match_case)
+        if rx is None or self.state != READY:
+            self.text.tag_remove("find_cur", "1.0", "end")
+            return False, False
+        cur = self.text.tag_ranges("find_cur")
+        if cur:
+            s_idx, e_idx = str(cur[0]), str(cur[1])
+            start = s_idx if (stay or not forward) else e_idx
+        else:
+            sel = self.text.tag_ranges("sel")
+            if sel and not stay:
+                start = str(sel[1 if forward else 0])
+            else:
+                start = self.text.index("@0,0") if self._find_pos == "1.0" else self._find_pos
+        line, col = (int(x) for x in start.split("."))
+        hit = self._scan(rx, forward, line, col)
+        wrapped = False
+        if hit is None:
+            wrapped = True
+            hit = self._scan(rx, forward, line, col, wrap=True)
+        if hit is None:
+            self.text.tag_remove("find_cur", "1.0", "end")
+            return False, False
+        ln, c, length = hit
+        self.text.tag_remove("find_cur", "1.0", "end")
+        self.text.tag_add("find_cur", f"{ln}.{c}", f"{ln}.{c + length}")
+        self.text.mark_set("insert", f"{ln}.{c}")
+        self.text.see(f"{ln}.{c}")
+        self._find_pos = f"{ln}.{c}"
+        self.schedule_gutter()
+        return True, wrapped
+
+    def match_rank(self) -> int:
+        """1-based position of the current match among the counted matches, or 0 if unknown."""
+        cur = self.text.tag_ranges("find_cur")
+        if not cur or not self._find_starts:
+            return 0
+        key = tuple(int(x) for x in str(cur[0]).split("."))
+        i = bisect.bisect_left(self._find_starts, key)
+        return i + 1 if i < len(self._find_starts) and self._find_starts[i] == key else 0
+
+    # ------------------------------------------------------------------ watching the file on disk
+    def check_disk(self):
+        """Called every couple of seconds for each tab. Shows a notice (never a pop-up) when the file changed."""
+        if self.closed or self.state not in (READY, BINARY) or self.stamp is None:
+            return
+        try:
+            st = os.stat(self.path)
+        except OSError:
+            if not self._missing_noted:
+                self._missing_noted = True
+                self.banner("This file was moved or deleted. What you see here is the last copy that was read.",
+                            warn=True, key="disk")
+            return
+        self._missing_noted = False
+        now = (st.st_mtime_ns, st.st_size)
+        if now != self.stamp and now != self._changed_stamp:
+            self._changed_stamp = now
+            self.banner("This file changed on disk.", buttons=[("Reload", self.reload)], warn=True, key="disk")
+
+    # ------------------------------------------------------------------ plumbing
+    def _later(self, name, ms, fn):
+        self._cancel(name)
+        if self.closed:
+            return
+        try:
+            self._afters[name] = self.after(ms, fn)
+        except tk.TclError:
+            pass
+
+    def _cancel(self, name):
+        job = self._afters.pop(name, None)
+        if job:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _notify(self, light: bool = False):
+        if not self.closed:
+            self.app.on_doc_changed(self, light=light)
+
+    def close(self):
+        self.closed = True
+        for name in list(self._afters):
+            self._cancel(name)
+        if self._gutter_job:
+            try:
+                self.after_cancel(self._gutter_job)
+            except tk.TclError:
+                pass
+        self._job = None
+        self._hl_gen = None
+        self._src = None
+        self.destroy()
+
+    # ------------------------------------------------------------------ for the tab bar and status bar
+    def title(self) -> str:
+        return os.path.basename(self.path) or self.path
+
+    def status(self) -> dict:
+        i = self.info
+        return {
+            "path": self.path,
+            "size": i.size if i else 0,
+            "lines": i.lines if i and self.state == READY else 0,
+            "encoding": i.encoding if i and not i.binary else "",
+            "newline": i.newline if i and not i.binary else "",
+            "language": self.effective_language() if self.state == READY else "",
+            "progress": self.progress,
+            "state": self.state,
+        }

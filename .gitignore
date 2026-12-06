@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Virtual environments
+venv/
+.venv/
+venv-*/
+env/
+
+# PyInstaller output
+build/
+dist/
+*.spec.bak
+
+# Local runtime state
+config.json
+diagnose.json
+
+# Working screenshots; the published ones live in docs/
+screenshots/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

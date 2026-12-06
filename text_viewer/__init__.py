@@ -1,0 +1,11 @@
+"""TekTribe Text Viewer: a free, read-only text file viewer with plain and syntax-coloured views and tabs."""
+
+APP_NAME = "TekTribe Text Viewer"
+APP_VERSION = "0.1.0"
+APP_COPYRIGHT = "Copyright (c) 2026 TekTribe / Napištu"
+APP_LICENSE = "MIT"
+GITHUB_REPO = "Napistu69/TekTribe-Text-Viewer"
+URL_GITHUB = f"https://github.com/{GITHUB_REPO}"
+URL_RELEASES = f"{URL_GITHUB}/releases"
+URL_OVERSEER = "https://overseer.ae"
+URL_LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"

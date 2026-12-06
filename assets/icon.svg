@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Text Viewer logo: two stacked pages (tabs) with colour-coded code lines and a gold "</>" badge.
+     Hand-written vector (no image models). Colours follow the TekTribe emerald/gold palette,
+     the same family as the Oracle Viewer icon.
+     tools/make_icon.py exports assets/icon.png, assets/png/*.png and assets/icon.ico from this file. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="40%" cy="35%" r="85%">
+      <stop offset="0" stop-color="#10281E"/>
+      <stop offset="1" stop-color="#05120D"/>
+    </radialGradient>
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1FB88A"/>
+      <stop offset="1" stop-color="#0B6B4F"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F2FBF7"/>
+      <stop offset="1" stop-color="#CBE8DC"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F0C766"/>
+      <stop offset="0.5" stop-color="#D9A441"/>
+      <stop offset="1" stop-color="#9C6B22"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="512" height="512" rx="110" fill="url(#bg)"/>
+
+  <!-- the page behind: a second tab -->
+  <path d="M 150 62 H 372 L 440 130 V 360 H 150 Z" fill="url(#back)"/>
+  <path d="M 150 62 H 372 L 440 130 V 360 H 150 Z" fill="none" stroke="#06261C" stroke-width="7" stroke-linejoin="round"/>
+
+  <!-- the front page, with a folded gold corner -->
+  <path d="M 72 108 H 300 L 368 176 V 440 H 72 Z" fill="url(#paper)"/>
+  <path d="M 72 108 H 300 L 368 176 V 440 H 72 Z" fill="none" stroke="#06261C" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M 300 108 L 368 176 H 300 Z" fill="url(#gold)" stroke="#06261C" stroke-width="7" stroke-linejoin="round"/>
+
+  <!-- line numbers -->
+  <g stroke="#7FA392" stroke-width="9" stroke-linecap="round">
+    <line x1="100" y1="170" x2="116" y2="170"/><line x1="100" y1="214" x2="116" y2="214"/>
+    <line x1="100" y1="258" x2="116" y2="258"/><line x1="100" y1="302" x2="116" y2="302"/>
+    <line x1="100" y1="346" x2="116" y2="346"/><line x1="100" y1="390" x2="116" y2="390"/>
+  </g>
+  <line x1="136" y1="146" x2="136" y2="412" stroke="#9DBDAF" stroke-width="3"/>
+
+  <!-- code lines, one colour family per kind of word -->
+  <g stroke-width="17" stroke-linecap="round">
+    <line x1="158" y1="170" x2="196" y2="170" stroke="#0B7A5B"/><line x1="208" y1="170" x2="262" y2="170" stroke="#B8801F"/>
+    <line x1="178" y1="214" x2="226" y2="214" stroke="#0B7A5B"/><line x1="238" y1="214" x2="332" y2="214" stroke="#12261E"/>
+    <line x1="198" y1="258" x2="296" y2="258" stroke="#B25B0C"/><line x1="308" y1="258" x2="332" y2="258" stroke="#12261E"/>
+    <line x1="198" y1="302" x2="236" y2="302" stroke="#8F5424"/><line x1="248" y1="302" x2="318" y2="302" stroke="#B8801F"/>
+    <line x1="178" y1="346" x2="204" y2="346" stroke="#0B7A5B"/><line x1="216" y1="346" x2="270" y2="346" stroke="#4A6558"/>
+    <line x1="158" y1="390" x2="212" y2="390" stroke="#B8801F"/>
+  </g>
+
+  <!-- gold "</>" badge: the syntax view -->
+  <circle cx="388" cy="392" r="72" fill="#0A1D15"/>
+  <circle cx="388" cy="392" r="72" fill="none" stroke="url(#gold)" stroke-width="16"/>
+  <g fill="none" stroke="#3CE0B8" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <polyline points="366,368 342,392 366,416"/>
+    <polyline points="410,368 434,392 410,416"/>
+  </g>
+  <line x1="397" y1="366" x2="379" y2="418" stroke="#F0C766" stroke-width="13" stroke-linecap="round"/>
+</svg>
