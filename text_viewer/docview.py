@@ -364,7 +364,8 @@ class DocView(tk.Frame):
             self._later("insert", 1, self._insert_slice)
             return
         self._body = ""
-        self._finish_load()
+        # Never finish in the same turn as the last insert: that pair was one long hitch on Windows.
+        self._later("insert", 1, self._finish_load)
 
     def _finish_load(self):
         self.state = READY

@@ -10,16 +10,14 @@ literal text (never run), and a link is only clickable when it is an http:// or 
 """
 from __future__ import annotations
 
-import contextlib
-import gc
 import re
 import textwrap
-import threading
 import unicodedata
 from typing import Iterator, NamedTuple
 
 import mistune
 
+from . import gcguard
 from . import highlight as H
 
 MARKDOWN_EXTS = (".md", ".markdown", ".mdown")
@@ -62,41 +60,12 @@ def safe_url(url: str) -> str:
     return url
 
 
-_gc_lock = threading.Lock()
-_gc_users = 0
-_gc_was_on = False
-
-
-@contextlib.contextmanager
-def _gc_paused():
-    """Keep Python's cycle collector off while a helper thread parses.
-
-    Parsing makes millions of small objects, which would start a collection *on the helper thread*. If that
-    collection frees an old Tk object (a font, a variable, a closed window) from the wrong thread, Tcl aborts the
-    whole program ("async handler deleted by the wrong thread"). With the collector paused, it only ever runs on
-    the main thread, before and after.
-    """
-    global _gc_users, _gc_was_on
-    with _gc_lock:
-        if _gc_users == 0:
-            _gc_was_on = gc.isenabled()
-            gc.disable()
-        _gc_users += 1
-    try:
-        yield
-    finally:
-        with _gc_lock:
-            _gc_users -= 1
-            if _gc_users == 0 and _gc_was_on:
-                gc.enable()
-
-
 def parse(source: str) -> list:
     """Markdown text -> list of tokens (mistune's tree). Pure Python, no network. May raise on absurd input.
 
     A fresh parser is built each time so two tabs can be read on two helper threads without sharing state.
     """
-    with _gc_paused():
+    with gcguard.paused():
         return mistune.create_markdown(renderer=None, plugins=list(PLUGINS))(source)
 
 

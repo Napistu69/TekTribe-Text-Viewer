@@ -93,6 +93,7 @@ class App:
         self.ask_open = self._ask_open_native            # tests replace this
         self.tab_widgets: dict = {}
         self.missing_from_session = 0
+        self._session_job = None
 
         self.settings.apply_theme()
         self.factor = scaling.resolve(root, self.settings.ui_scale)
@@ -523,12 +524,12 @@ class App:
         self._add_tab(doc)
         if load:
             doc.load()
-        self.save_session()
+        self.save_session(immediate=False)
         return doc
 
     def on_doc_ready(self, doc: DocView):
         self.settings.remember_file(doc.path)
-        self.save_session()
+        self.save_session(immediate=False)   # remember in memory now; write the file in the background
         self._paint_empty_recent()
 
     # ------------------------------------------------------------------ tabs
@@ -622,7 +623,7 @@ class App:
         doc._place_hsb()                      # settle the sideways scrollbar now, not 16 ms from now
         doc.schedule_gutter(immediate=True)
         doc.shown.focus_set()
-        self.save_session()
+        self.save_session(immediate=False)
         self._reveal_tab(doc)
         self.refresh_all()
         if self.find_visible:
@@ -644,7 +645,7 @@ class App:
             self.active = None
             if self.docs:
                 self.select(self.docs[min(i, len(self.docs) - 1)])
-        self.save_session()
+        self.save_session(immediate=False)
         self.refresh_all()
 
     def close_active(self):
@@ -1013,12 +1014,44 @@ class App:
             except tk.TclError:
                 pass
 
-    def save_session(self):
+    def save_session(self, immediate: bool = True):
+        """Remember open tabs in memory now. The file is written in a later turn unless you ask to write now
+        (when the window is closing), so a slow disk or antivirus scan cannot freeze the window."""
         s = self.settings
         s.session_tabs = [d.path for d in self.docs]
         s.session_active = self.active.path if self.active else ""
+        if immediate:
+            self._cancel_session_job()
+            try:
+                s.save()
+            except OSError:
+                pass
+        else:
+            self._schedule_session_save()
+
+    def _schedule_session_save(self):
+        self._cancel_session_job()
         try:
-            s.save()
+            self._session_job = self.root.after(1, self._write_session)
+        except tk.TclError:
+            try:
+                self.settings.save()
+            except OSError:
+                pass
+
+    def _cancel_session_job(self):
+        job = self._session_job
+        self._session_job = None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _write_session(self):
+        self._session_job = None
+        try:
+            self.settings.save()
         except OSError:
             pass
 
@@ -1162,12 +1195,13 @@ class App:
                     s.window_geometry = self.root.geometry()
             except tk.TclError:
                 pass
-        self.save_session()
+        self.save_session(immediate=True)    # wait for the file so a close does not drop the last session
         self.shutdown()
         self.root.destroy()
 
     def shutdown(self):
         """Cancel every timer this window started, so none fires after it is gone."""
+        self._cancel_session_job()
         for name in ("_watch_job", "_flash_job", "_find_job"):
             job = getattr(self, name, None)
             if job:

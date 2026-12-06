@@ -43,3 +43,9 @@ First working version. A viewer only: it never writes to the files it opens.
 - DPI-aware, with automatic scale-up on 4K screens.
 - Windows build: PyInstaller one-file exe, `build_windows.bat`, and a GitHub workflow that only builds and tests
   (it never edits releases).
+
+### Fixed
+- Opening a large file no longer freezes the window on the last step of loading. The last chunk of text, the
+  "file is ready" work, and writing the last-session file now happen as separate short turns (the window still
+  writes the session file immediately when you close, so nothing is lost).
+

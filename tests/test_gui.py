@@ -10,6 +10,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
 import time
 import tkinter as tk
 import _tkinter
@@ -324,6 +325,7 @@ class SessionTests(GuiCase):
 
     def test_recent_files_are_remembered_and_deduplicated(self):
         app = self.make(["garden.py", "notes.md", "garden.py"])
+        self.pump(50)           # the session file is written in a later turn
         self.assertEqual(Settings.load().recent_files[:2], [self.path("notes.md"), self.path("garden.py")])
         app.clear_recent()
         self.assertEqual(Settings.load().recent_files, [])
@@ -1783,6 +1785,93 @@ class RenderedViewTests(GuiCase):
         self.assertTrue(app.active.is_rendered())
         self.assertLess(worst, 0.5, f"one step of the main loop took {worst:.2f}s")
         self.assertIn("Part 11999", app.active.rtext.get("1.0", "end-1c"))
+
+    def test_the_last_insert_the_ready_work_and_the_session_write_run_in_separate_steps(self):
+        """On Windows the full suite failed because one main-loop step did the last text insert,
+        the 'file is ready' work, and a 0.2s+ write of the session file. Those must not share a step."""
+        from text_viewer.docview import DocView
+        path = os.path.join(self.tmp, "big-isolate.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"### Part {i}\n\n- item **{i}** with `code`\n- another\n\n" for i in range(12000)))
+
+        log = []
+        def wrap(cls, name):
+            orig = getattr(cls, name)
+            def inner(self, *a, **k):
+                log.append(("enter", name, time.perf_counter()))
+                try:
+                    return orig(self, *a, **k)
+                finally:
+                    log.append(("leave", name, time.perf_counter()))
+            inner.__name__ = name
+            setattr(cls, name, inner)
+            return orig
+        orig_insert = wrap(DocView, "_insert_slice")
+        orig_finish = wrap(DocView, "_finish_load")
+        orig_save = Settings.save
+        save_events = []
+        def wrapped_save(self):
+            save_events.append((time.perf_counter(), list(log[-3:])))
+            return orig_save(self)
+        Settings.save = wrapped_save
+        try:
+            app = self.make([], markdown_view="rendered", syntax_limit_mb=50)
+            save_events.clear()
+            log[:] = []
+            app.open_paths([path])
+            # open_paths itself must not have written the file synchronously
+            self.assertFalse(save_events, "opening a file wrote the session file in the same turn")
+            worst, end = 0.0, time.time() + 120
+            saw_write = False
+            while time.time() < end:
+                n, took = self.one_event()
+                worst = max(worst, took)
+                if save_events:
+                    saw_write = True
+                d = app.active
+                if d is not None and d.state == READY and d.render_idle() and d.rtext.get("1.0", "1.5") and saw_write:
+                    break
+                time.sleep(0.002)
+            self.assertTrue(app.active.is_rendered())
+            self.assertLess(worst, 0.5, f"one step of the main loop took {worst:.2f}s")
+            depth = 0
+            nested = False
+            insert_times, finish_times, enter_at = [], [], {}
+            for kind, name, t in log:
+                if kind == "enter":
+                    if name == "_finish_load" and depth:
+                        nested = True
+                    enter_at[name] = t
+                    if name == "_insert_slice":
+                        depth += 1
+                else:
+                    started = enter_at.pop(name, t)
+                    if name == "_insert_slice":
+                        insert_times.append(t - started)
+                        depth -= 1
+                    elif name == "_finish_load":
+                        finish_times.append(t - started)
+            self.assertFalse(nested, "the last insert still called _finish_load in the same turn")
+            self.assertTrue(finish_times, "the file never finished loading")
+            self.assertLess(max(insert_times), 0.5, f"an insert slice took {max(insert_times):.2f}s")
+            self.assertLess(max(finish_times), 0.5, f"_finish_load took {max(finish_times):.2f}s")
+            self.assertTrue(save_events, "the session file was never written")
+            # The write must not have happened while _insert_slice or _finish_load was on the stack.
+            during = 0
+            for t, tail in save_events:
+                opens = 0
+                for kind, name, lt in log:
+                    if lt > t:
+                        break
+                    if name in ("_insert_slice", "_finish_load"):
+                        opens += 1 if kind == "enter" else -1
+                if opens > 0:
+                    during += 1
+            self.assertEqual(during, 0, "the session file was written during insert or finish_load")
+        finally:
+            DocView._insert_slice = orig_insert
+            DocView._finish_load = orig_finish
+            Settings.save = orig_save
 
     def test_leaving_rendered_while_it_is_still_building_is_safe(self):
         path = os.path.join(self.tmp, "big3.md")
