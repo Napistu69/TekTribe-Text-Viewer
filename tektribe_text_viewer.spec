@@ -36,9 +36,12 @@ a = Analysis(
     pathex=[here],
     binaries=[],
     datas=[(os.path.join(here, "assets", "icon.png"), "assets"),
-           (os.path.join(here, "assets", "png"), os.path.join("assets", "png"))] + _dnd_data,
-    # Pygments finds its language definitions by name at run time, so list them all explicitly.
-    hiddenimports=["PIL._tkinter_finder"] + collect_submodules("pygments.lexers") + _dnd_modules,
+           (os.path.join(here, "assets", "png"), os.path.join("assets", "png")),
+           (os.path.join(here, "NOTICE"), ".")] + _dnd_data,
+    # Pygments finds its language definitions by name at run time, and mistune loads its table / strikethrough /
+    # task-list / url plug-ins by name, so list all of them explicitly.
+    hiddenimports=["PIL._tkinter_finder"] + collect_submodules("pygments.lexers") + collect_submodules("mistune")
+    + _dnd_modules,
     excludes=["numpy", "scipy", "pandas", "matplotlib", "PyQt5", "PyQt6", "PySide2", "PySide6",
               "IPython", "pytest", "pydoc", "test", "lib2to3", "setuptools", "pkg_resources"],
     noarchive=False,

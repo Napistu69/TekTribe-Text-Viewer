@@ -11,12 +11,15 @@ from . import APP_COPYRIGHT, APP_LICENSE, APP_NAME, APP_VERSION, URL_GITHUB, URL
 from . import scaling
 from . import theme as T
 from .scaling import hair, px
-from .settings import FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, SYNTAX_LIMIT_CHOICES, Settings
+from .settings import (FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, SYNTAX_LIMIT_CHOICES,
+                       Settings)
 from .widgets import FlatButton, Link, Panel, ScrollArea, logo_image
 
 AUTO_FONT = "Automatic (Segoe UI)"
 AUTO_MONO = "Automatic (Cascadia Mono / Consolas)"
 VIEW_LABELS = {"syntax": "Syntax colours", "plain": "Plain text"}
+MARKDOWN_LABELS = {"rendered": "Rendered", "syntax": "Syntax colours", "plain": "Plain text",
+                   "same": "Same as other files"}
 COLOUR_ROWS = (("text", "Text colour", "custom_text"), ("accent", "Accent colour", "custom_accent"),
                ("bg", "Background", "custom_bg"), ("action", "Buttons", "custom_action"))
 SAMPLE = "The quick brown fox jumps over the lazy dog  0123456789"
@@ -90,6 +93,7 @@ class SettingsDialog:
         self.v_col = {key: tk.StringVar(w, value=getattr(s, attr)) for key, _, attr in COLOUR_ROWS}
         self.v_textfont = tk.StringVar(w, value=s.text_font or AUTO_MONO)
         self.v_view = tk.StringVar(w, value=VIEW_LABELS[s.default_view])
+        self.v_mdview = tk.StringVar(w, value=MARKDOWN_LABELS[s.markdown_view])
         self.v_wrap = tk.BooleanVar(w, value=s.word_wrap)
         self.v_lines = tk.BooleanVar(w, value=s.line_numbers)
         self.v_session = tk.BooleanVar(w, value=s.restore_session)
@@ -316,22 +320,26 @@ class SettingsDialog:
         self._lbl(b, "Files open in", 0)
         ttk.Combobox(b, textvariable=self.v_view, values=list(VIEW_LABELS.values()), state="readonly", width=18,
                      font=app.f_small).grid(row=0, column=1, sticky="w", pady=px(4))
-        self._lbl(b, "Colour files up to", 1)
+        self._lbl(b, "Markdown files open in", 1)
+        ttk.Combobox(b, textvariable=self.v_mdview, values=list(MARKDOWN_LABELS.values()), state="readonly", width=18,
+                     font=app.f_small).grid(row=1, column=1, sticky="w", pady=px(4))
+        self._lbl(b, "Colour files up to", 2)
         ttk.Combobox(b, textvariable=self.v_limit, values=[f"{n} MB" for n in SYNTAX_LIMIT_CHOICES], state="readonly",
-                     width=8, font=app.f_small).grid(row=1, column=1, sticky="w", pady=px(4))
-        tk.Label(b, text="Bigger files open in plain view so they stay quick. You can still switch any tab to Syntax.",
+                     width=8, font=app.f_small).grid(row=2, column=1, sticky="w", pady=px(4))
+        tk.Label(b, text="Rendered shows .md files with proper headings, lists and code. Bigger files open in plain "
+                         "view so they stay quick; you can still switch any tab to Syntax or Rendered.",
                  bg=T.VOID_PANEL, fg=T.TEXT_MUTED, font=app.f_small, anchor="w", justify="left",
-                 wraplength=px(380)).grid(row=2, column=0, columnspan=2, sticky="w")
+                 wraplength=px(380)).grid(row=3, column=0, columnspan=2, sticky="w")
         checks = [(self.v_wrap, "Wrap long lines"),
                   (self.v_lines, "Show line numbers"),
                   (self.v_session, "Reopen last time's tabs when the app starts"),
                   (self.v_watch, "Tell me when an open file changes on disk"),
                   (self.v_remember, "Remember window size and position"),
                   (self.v_updates, "Check for updates when the app starts (off = fully offline)")]
-        for i, (var, text) in enumerate(checks, start=3):
+        for i, (var, text) in enumerate(checks, start=4):
             ttk.Checkbutton(b, text=text, variable=var, style="Void.TCheckbutton").grid(
                 row=i, column=0, columnspan=2, sticky="w", pady=px(3))
-        rec_row = 3 + len(checks)
+        rec_row = 4 + len(checks)
         row = tk.Frame(b, bg=T.VOID_PANEL)
         row.grid(row=rec_row, column=0, columnspan=2, sticky="ew", pady=(px(8), 0))
         FlatButton(row, "Clear recent files", self.clear_recent, kind="ghost", font=app.f_small, padx=10, pady=4).pack(side="left")
@@ -423,6 +431,7 @@ class SettingsDialog:
         s.text_font = self._text_font()
         s.default_view = next((k for k, v in VIEW_LABELS.items() if v == self.v_view.get()), "syntax")
         s.word_wrap = self.v_wrap.get()
+        s.markdown_view = next((k for k, v in MARKDOWN_LABELS.items() if v == self.v_mdview.get()), "rendered")
         s.line_numbers = self.v_lines.get()
         s.restore_session = self.v_session.get()
         s.watch_files = self.v_watch.get()
@@ -497,7 +506,7 @@ class AboutDialog:
         tk.Label(t, text=APP_NAME, bg=T.VOID_PANEL, fg=T.GOLD, font=app.f_title, anchor="w").pack(anchor="w")
         tk.Label(t, text=f"Version {APP_VERSION}", bg=T.VOID_PANEL, fg=T.TEXT, font=app.f_body, anchor="w").pack(anchor="w")
 
-        tk.Label(c, text="Read text files in plain or syntax-coloured view, with tabs.\n"
+        tk.Label(c, text="Read text files in plain, syntax-coloured or rendered (Markdown) view, with tabs.\n"
                          "Files are only ever read, never changed. Everything runs on this PC.",
                  bg=T.VOID_PANEL, fg=T.TEXT_MUTED, font=app.f_small, justify="left", anchor="w",
                  wraplength=px(520)).pack(fill="x", pady=(px(14), px(10)))
@@ -506,6 +515,7 @@ class AboutDialog:
         grid.pack(fill="x")
         rows = [("Licence", f"{APP_LICENSE} · {APP_COPYRIGHT}"),
                 ("Colouring", "Pygments (BSD licence)"),
+                ("Markdown", "mistune (BSD licence)"),
                 ("Open files", app.files_summary()),
                 ("Settings file", config.config_path()),
                 ("Display", app.display_summary())]

@@ -129,6 +129,7 @@ class GuiCase(unittest.TestCase):
         s = kw.pop("settings", None) or Settings()
         s.ui_scale = kw.pop("ui_scale", 100)
         s.remember_window = False
+        s.markdown_view = "same"             # older tests look at the source of notes.md; Rendered tests ask for it
         for k, v in kw.items():
             setattr(s, k, v)
         app = App(root or self.root, s, open_paths=[self.path(f) if f in self.files else f for f in files], restore=restore)
@@ -1148,6 +1149,694 @@ class DropAndSettingsTests(GuiCase):
             self.pump(2200)
         self.assertIn("9.9.9", app.update_lbl.cget("text"))
 
+
+
+class RenderedViewTests(GuiCase):
+    """The Rendered view: Markdown shown as a formatted page, in a read-only text area, using tags."""
+
+    def md(self, **kw):
+        kw.setdefault("markdown_view", "rendered")
+        app = self.make(["readme.md"], **kw)
+        return app, app.active
+
+    def font(self, d, tag):
+        return d.rtext.tag_cget(tag, "font")
+
+    def size_of(self, d, tag):
+        from tkinter import font as tkfont
+        return int(tkfont.Font(root=self.root, name=self.font(d, tag), exists=True).cget("size"))
+
+    def tags_at(self, d, needle):
+        """Tag names on the first place `needle` appears in the formatted page."""
+        idx = d.rtext.search(needle, "1.0")
+        self.assertTrue(idx, f"{needle!r} is not in the formatted page")
+        return d.rtext.tag_names(idx)
+
+    # ---- which view a file opens in
+    def test_markdown_opens_rendered_by_default_and_other_files_do_not(self):
+        app = self.make(["readme.md", "garden.py"], markdown_view="rendered")
+        md, py = app.docs
+        self.assertTrue(md.rendered and md.is_rendered())
+        self.assertEqual(md.view_name(), "rendered")
+        self.assertFalse(py.rendered)
+        self.assertEqual(py.rtext.get("1.0", "end-1c"), "")
+        app.select(md)
+        self.assertEqual(app.st_labels["view"].cget("text"), "Rendered view")
+
+    def test_the_page_is_read_only_and_the_source_is_not_shown_beside_it(self):
+        app, d = self.md()
+        self.assertEqual(str(d.rtext.cget("state")), "disabled")
+        self.assertTrue(d.rtext.winfo_ismapped())
+        self.assertFalse(d.text.winfo_ismapped())
+        before = d.rtext.get("1.0", "end-1c")
+        d.rtext.focus_force()
+        for seq in ("<Key-a>", "<BackSpace>", "<Return>", "<Control-v>", "<Delete>"):
+            d.rtext.event_generate(seq)
+        self.pump(50)
+        self.assertEqual(d.rtext.get("1.0", "end-1c"), before)
+        self.assertIn("Garden Planner", before)
+        self.assertNotIn("# Garden Planner", before)          # the page shows the heading, not the Markdown symbol
+        self.assertNotIn("**", before)
+
+    def test_the_line_number_gutter_is_hidden_in_rendered_and_comes_back(self):
+        app, d = self.md(line_numbers=True)
+        self.assertEqual(d.gutter.winfo_manager(), "")
+        self.assertFalse(d.gutter.winfo_ismapped())
+        self.assertEqual(d.gutter.find_all(), ())
+        self.assertTrue(d.gutter_ready())                      # nothing to draw is a finished state
+        app.btn_plain._click(None)
+        app.wait_idle(10)
+        self.root.update()
+        self.assertTrue(d.gutter.winfo_ismapped())
+        nums = [d.gutter.itemcget(i, "text") for i in d.gutter.find_all()]
+        self.assertEqual(nums[:3], ["1", "2", "3"])
+        app.btn_rendered._click(None)
+        app.wait_idle(10)
+        self.assertEqual(d.gutter.winfo_manager(), "")
+
+    def test_wrap_and_line_number_boxes_grey_out_while_rendered(self):
+        app, d = self.md()
+        self.assertIn("disabled", app.chk_wrap.state())
+        self.assertIn("disabled", app.chk_lines.state())
+        app.btn_syntax._click(None)
+        self.assertNotIn("disabled", app.chk_wrap.state())
+        self.assertNotIn("disabled", app.chk_lines.state())
+
+    def test_status_bar_shows_no_line_and_column_in_rendered(self):
+        app, d = self.md()
+        self.assertEqual(app.st_labels["pos"].cget("text"), "")
+        app.btn_syntax._click(None)
+        self.assertIn("Ln 1", app.st_labels["pos"].cget("text"))
+
+    def test_go_to_line_explains_itself_instead_of_opening(self):
+        app, d = self.md()
+        self.assertIsNone(app.goto_dialog())
+        self.assertIn("Plain and Syntax", app.status_msg)
+
+    # ---- tags on the formatted page
+    def test_headings_are_tagged_and_get_distinct_decreasing_sizes(self):
+        app = self.make(["readme.md"], markdown_view="rendered")
+        d = app.active
+        d.rtext.configure(state="normal")
+        d.rtext.insert("end", "x")
+        d.rtext.configure(state="disabled")
+        self.assertIn("rb_h1_0_0", self.tags_at(d, "Garden Planner"))
+        self.assertIn("rb_h2_0_0", self.tags_at(d, "Quick start"))
+        self.assertIn("rb_h2_0_0", self.tags_at(d, "The beds"))
+        body = self.size_of(d, "rb_p_0_0")
+        h1, h2 = self.size_of(d, "rb_h1_0_0"), self.size_of(d, "rb_h2_0_0")
+        self.assertGreater(h1, h2)
+        self.assertGreater(h2, body)
+        sizes = [self.size_of(d, f"rb_h{n}_0_0") for n in (1, 2)]
+        self.assertEqual(len(set(sizes)), 2)
+        for n in range(1, 7):                                                # all six exist and never shrink below small
+            self.assertTrue(app.r_fonts[f"h{n}"].cget("weight") == "bold")
+        self.assertEqual([app.r_fonts[f"h{n}"].cget("size") for n in range(1, 6)],
+                         sorted((app.r_fonts[f"h{n}"].cget("size") for n in range(1, 6)), reverse=True))
+
+    def test_bold_italic_and_inline_code_are_tagged(self):
+        app, d = self.md()
+        self.assertEqual(tagged(d.rtext, "r_i"), ["kitchen garden"])
+        self.assertEqual(tagged(d.rtext, "r_b"), ["what"])
+        self.assertIn("when", tagged(d.rtext, "r_c"))
+        self.assertEqual(str(d.rtext.tag_cget("r_b", "font")), str(app.r_fonts["b"]))
+        self.assertEqual(app.r_fonts["b"].cget("weight"), "bold")
+        self.assertEqual(app.r_fonts["i"].cget("slant"), "italic")
+        self.assertEqual(str(d.rtext.tag_cget("r_c", "background")), T.VOID_RAISED)
+
+    def test_lists_are_tagged_with_depth_markers_and_hanging_indent(self):
+        app, d = self.md()
+        page = d.rtext.get("1.0", "end-1c")
+        self.assertIn("1.\tAdd your beds", page)
+        self.assertIn("2.\tPick the plants", page)
+        self.assertIn("◦\therbs near the door", page)
+        self.assertIn("3.\tRun the planner", page)
+        self.assertIn("rb_li_0_0", self.tags_at(d, "Add your beds"))
+        self.assertIn("rb_li_0_1", self.tags_at(d, "herbs near"))
+        top, nested = (int(str(d.rtext.tag_cget(t, "lmargin2"))) for t in ("rb_li_0_0", "rb_li_0_1"))
+        self.assertGreater(nested, top)                                       # nested items sit further in
+        first, hang = (int(str(d.rtext.tag_cget("rb_li_0_0", k))) for k in ("lmargin1", "lmargin2"))
+        self.assertGreater(hang, first)                                       # wrapped lines hang under the text
+        self.assertIn("☑\tSort the seeds", page)
+        self.assertIn("☐\tLabel the pots", page)
+
+    def test_fenced_code_is_monospace_on_a_shaded_box_and_coloured(self):
+        app, d = self.md()
+        tags = self.tags_at(d, 'beds = load')
+        self.assertIn("rb_code_0_0", tags)
+        self.assertEqual(str(d.rtext.tag_cget("rb_code_0_0", "background")), T.VOID_RAISED)
+        self.assertEqual(str(d.rtext.tag_cget("rb_code_0_0", "wrap")), "none")
+        self.assertEqual(str(d.rtext.tag_cget("rb_code_0_0", "font")), str(app.r_fonts["code"]))
+        self.assertEqual(app.r_fonts["code"].cget("family"), app.f_text.cget("family"))       # the text font from Settings
+        self.assertIn('"beds.json"', tagged(d.rtext, "syn_str"))
+        self.assertTrue(tagged(d.rtext, "syn_str"))
+        col = str(d.rtext.tag_cget("syn_str", "foreground"))
+        self.assertGreaterEqual(T.contrast(col, T.VOID_RAISED), 4.5)
+
+    def test_block_quote_rule_table_and_html_are_tagged(self):
+        app, d = self.md()
+        self.assertIn("rb_p_1_0", self.tags_at(d, "Water in the morning"))
+        self.assertTrue(str(d.rtext.tag_cget("rb_p_1_0", "lmargincolor")))
+        self.assertTrue(d.rtext.tag_ranges("rb_hr_0_0"))
+        table = self.tags_at(d, "Tomatoes")
+        self.assertIn("rb_table_0_0", table)
+        page = d.rtext.get("1.0", "end-1c")
+        for piece in ("┌", "│ Bed ", "├", "└", "partial", "│ Tomatoes │"):
+            self.assertIn(piece, page)
+        self.assertIn("r_thead", self.tags_at(d, "Bed "))
+        self.assertIn('<div align="center">Raw HTML is shown as plain text, never run.</div>', page)
+        self.assertIn("r_html", self.tags_at(d, "<div"))
+
+    def test_links_are_tagged_underlined_and_the_cursor_says_so(self):
+        app, d = self.md()
+        self.assertEqual(tagged(d.rtext, "r_link"), ["project page"])
+        self.assertTrue(int(str(d.rtext.tag_cget("r_link", "underline"))))
+        self.assertGreaterEqual(T.contrast(str(d.rtext.tag_cget("r_link", "foreground")), T.VOID_PANEL), 4.5)
+        self.assertEqual(sum(len(v) for v in d._r_links.values()), 1)
+
+    def test_images_show_their_alt_text_as_a_placeholder_and_nothing_else(self):
+        app, d = self.md()
+        self.assertIn("[image: sketch of the garden]", d.rtext.get("1.0", "end-1c"))
+        self.assertFalse(d.rtext.image_names())
+        self.assertFalse(d.rtext.window_names())
+        self.assertIn("r_img", self.tags_at(d, "[image:"))
+
+    # ---- links
+    def link_event(self, d, text):
+        idx = d.rtext.search(text, "1.0")
+        self.assertTrue(idx)
+        d.rtext.see(idx)
+        self.root.update()
+        x, y, w, h = d.rtext.bbox(idx)
+        return mock.Mock(x=x + 3, y=y + h // 2)
+
+    def test_a_click_on_an_http_link_opens_the_browser_once(self):
+        app, d = self.md()
+        with mock.patch("webbrowser.open") as opener:
+            d._link_click(self.link_event(d, "project page"))
+        opener.assert_called_once_with("https://example.invalid/garden")
+
+    def test_nothing_opens_without_a_click(self):
+        with mock.patch("webbrowser.open") as opener, mock.patch("webbrowser.open_new_tab") as tab, \
+                mock.patch("webbrowser.open_new") as new:
+            app, d = self.md()
+            ev = self.link_event(d, "project page")
+            d._link_enter(ev)                                   # hovering shows the address, nothing more
+            app.btn_syntax._click(None)
+            app.btn_rendered._click(None)
+            app.wait_idle(10)
+            self.pump(300)
+        opener.assert_not_called()
+        tab.assert_not_called()
+        new.assert_not_called()
+        self.assertEqual(app.status_msg, "https://example.invalid/garden")
+
+    def test_clicking_plain_words_or_a_selection_does_not_open(self):
+        app, d = self.md()
+        with mock.patch("webbrowser.open") as opener:
+            d._link_click(self.link_event(d, "Quick start"))
+            d.rtext.tag_add("sel", "1.0", "3.0")
+            d._link_click(self.link_event(d, "project page"))
+        opener.assert_not_called()
+
+    def test_links_that_are_not_http_or_https_never_open(self):
+        path = os.path.join(self.tmp, "links.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("[js](javascript:alert(1)) [file](file:///C:/Windows/notepad.exe) [mail](mailto:a@b.c) "
+                     "[rel](docs/other.md) [ok](https://good.example/x)\n")
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        self.assertEqual(tagged(d.rtext, "r_link"), ["ok"])
+        self.assertEqual(sorted(tagged(d.rtext, "r_deadlink")), ["file", "js", "mail", "rel"])
+        with mock.patch("webbrowser.open") as opener:
+            for word in ("js", "file", "mail", "rel"):
+                d._link_click(self.link_event(d, word))
+            app.open_link("javascript:alert(1)")
+            app.open_link("file:///C:/Windows/notepad.exe")
+            app.open_link("ftp://x.example")
+            self.assertEqual(opener.call_count, 0)
+            d._link_click(self.link_event(d, "ok"))
+            opener.assert_called_once_with("https://good.example/x")
+
+    # ---- the network
+    def test_rendering_never_uses_the_network(self):
+        def boom(*a, **k):
+            raise AssertionError("network used by the Rendered view")
+        with mock.patch("socket.socket.connect", boom), mock.patch("socket.create_connection", boom), \
+                mock.patch("socket.getaddrinfo", boom), mock.patch("webbrowser.open", boom), \
+                mock.patch("urllib.request.urlopen", boom):
+            app, d = self.md()
+            app.btn_syntax._click(None)
+            app.btn_rendered._click(None)
+            app.wait_idle(10)
+            self.pump(200)
+            d.reload()
+            app.wait_idle(10)
+        self.assertTrue(d.render_idle())
+        self.assertIn("Garden Planner", d.rtext.get("1.0", "end-1c"))
+
+    # ---- the three views on one tab
+    def test_three_buttons_switch_the_same_tab_and_keep_the_text(self):
+        app, d = self.md()
+        source = d.text.get("1.0", "end-1c")
+        self.assertEqual(source, fixtures.RICH_MD.rstrip("\n"))
+        for button, view in ((app.btn_plain, "plain"), (app.btn_syntax, "syntax"), (app.btn_rendered, "rendered"),
+                             (app.btn_plain, "plain")):
+            button._click(None)
+            app.wait_idle(10)
+            self.assertEqual(d.view_name(), view)
+            self.assertEqual(app.btn_plain.kind, "primary" if view == "plain" else "ghost")
+            self.assertEqual(app.btn_syntax.kind, "primary" if view == "syntax" else "ghost")
+            self.assertEqual(app.btn_rendered.kind, "primary" if view == "rendered" else "ghost")
+            self.assertEqual(d.text.get("1.0", "end-1c"), source)
+        self.assertEqual(app.st_labels["view"].cget("text"), "Plain view")
+
+    def test_the_view_is_per_tab(self):
+        app = self.make(["readme.md", "notes.md", "garden.py"], markdown_view="rendered")
+        a, b, c = app.docs
+        self.assertEqual([x.view_name() for x in (a, b, c)], ["rendered", "rendered", "syntax"])
+        app.select(a)
+        app.btn_plain._click(None)
+        app.select(b)
+        self.assertEqual(b.view_name(), "rendered")
+        app.select(a)
+        self.assertEqual(a.view_name(), "plain")
+
+    def test_ctrl_shift_r_toggles_rendered_and_returns_to_where_the_tab_was(self):
+        app = self.make(["notes.md"], markdown_view="plain")
+        d = app.active
+        self.key(app, "<Control-Shift-R>")
+        app.wait_idle(10)
+        self.assertEqual(d.view_name(), "rendered")
+        self.key(app, "<Control-Shift-R>")
+        self.assertEqual(d.view_name(), "plain")
+        app.btn_syntax._click(None)
+        self.key(app, "<Control-Shift-R>")
+        app.wait_idle(10)
+        self.key(app, "<Control-Shift-R>")
+        self.assertEqual(d.view_name(), "syntax")
+
+    def test_ctrl_shift_s_from_rendered_goes_to_syntax(self):
+        app, d = self.md()
+        self.key(app, "<Control-Shift-S>")
+        self.assertEqual(d.view_name(), "syntax")
+
+    def test_scroll_position_roughly_follows_between_views(self):
+        path = os.path.join(self.tmp, "long.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"## Part {i}\n\nSome words for part {i}.\n\n" for i in range(1, 301)))
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        d.rtext.yview_moveto(0.5)
+        self.root.update()
+        app.btn_plain._click(None)
+        app.wait_idle(10)
+        self.assertAlmostEqual(d.text.yview()[0], 0.5, delta=0.1)
+        app.btn_rendered._click(None)
+        app.wait_idle(10)
+        self.assertAlmostEqual(d.rtext.yview()[0], 0.5, delta=0.1)
+
+    # ---- which files can be rendered
+    def test_rendered_is_greyed_out_for_files_that_are_not_markdown_and_says_why(self):
+        app = self.make(["garden.py", "readme.md"], markdown_view="rendered")
+        py = app.docs[0]
+        app.select(py)
+        self.assertFalse(py.can_render())
+        self.assertEqual(str(app.btn_rendered.cget("fg")), T.DISABLED_FG)
+        app.btn_rendered._click(None)
+        self.assertEqual(py.view_name(), "syntax")                           # nothing changed
+        self.assertIn("Markdown files", app.status_msg)
+        app.select(app.docs[1])
+        self.assertNotEqual(str(app.btn_rendered.cget("fg")), T.DISABLED_FG)
+
+    def test_all_three_markdown_extensions_can_be_rendered_and_other_names_cannot(self):
+        names = {}
+        for ext in (".md", ".markdown", ".mdown", ".txt", ".mdx", ""):
+            path = os.path.join(self.tmp, f"doc{ext}")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("# Title\n\nbody\n")
+            names[ext] = path
+        app = self.make(list(names.values()), markdown_view="rendered")
+        got = {os.path.splitext(d.path)[1]: (d.can_render(), d.view_name()) for d in app.docs}
+        self.assertEqual(got[".md"], (True, "rendered"))
+        self.assertEqual(got[".markdown"], (True, "rendered"))
+        self.assertEqual(got[".mdown"], (True, "rendered"))
+        for ext in (".txt", ".mdx", ""):
+            self.assertFalse(got[ext][0], ext)
+            self.assertNotEqual(got[ext][1], "rendered")
+
+    def test_any_file_can_be_rendered_once_you_set_its_language_to_markdown(self):
+        path = os.path.join(self.tmp, "ideas.txt")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# Ideas\n\n- one\n- two\n")
+        app = self.make([path])
+        d = app.active
+        app.btn_rendered._click(None)
+        self.assertFalse(d.rendered)
+        app.lang_var.set("Markdown")
+        app._on_lang_picked()
+        app.btn_rendered._click(None)
+        app.wait_idle(10)
+        self.assertTrue(d.is_rendered())
+        self.assertIn("•\tone", d.rtext.get("1.0", "end-1c"))
+        app.lang_var.set("Python")                                            # no longer Markdown: back to colours
+        app._on_lang_picked()
+        self.assertEqual(d.view_name(), "syntax")
+
+    def test_binary_and_error_tabs_do_not_get_a_rendered_page(self):
+        app = self.make(["image.png"])
+        d = app.active
+        app.set_view("rendered")
+        self.assertFalse(d.rendered)
+
+    # ---- settings
+    def test_default_view_for_markdown_can_be_plain_syntax_or_same(self):
+        cases = {"plain": "plain", "syntax": "syntax", "rendered": "rendered"}
+        for choice, expect in cases.items():
+            app = self.make(["notes.md"], markdown_view=choice, root=self.root)
+            self.assertEqual(app.active.view_name(), expect, choice)
+            app.on_close()
+            self.root = tk.Tk()
+        app = self.make(["notes.md", "garden.py"], markdown_view="same", default_view="plain")
+        self.assertEqual([d.view_name() for d in app.docs], ["plain", "plain"])
+
+    def test_settings_window_has_the_markdown_choice_and_saves_it(self):
+        app = self.make(["notes.md"])
+        dlg = app.open_settings()
+        self.assertIn("Markdown files open in", " ".join(texts(dlg.win)))
+        self.assertEqual(dlg.v_mdview.get(), "Same as other files")           # the test harness uses "same"
+        dlg.v_mdview.set("Plain text")
+        dlg.ok()
+        self.assertEqual(Settings.load().markdown_view, "plain")
+        dlg = app.open_settings()
+        dlg.v_mdview.set("Rendered")
+        dlg.ok()
+        self.assertEqual(Settings.load().markdown_view, "rendered")
+
+    def test_the_real_default_is_rendered(self):
+        self.assertEqual(Settings().markdown_view, "rendered")
+
+    # ---- themes, zoom, scaling, fonts
+    def test_every_theme_applies_to_the_formatted_page_and_stays_readable(self):
+        app, d = self.md()
+        words = d.rtext.get("1.0", "end-1c")
+        for key in T.PRESETS:
+            new = app.settings.copy()
+            new.theme = key
+            app.apply_settings(new)
+            self.assertEqual(d.rtext.get("1.0", "end-1c"), words)             # restyled, not rebuilt
+            bg, shade = str(d.rtext.cget("bg")), T.VOID_RAISED
+            self.assertEqual(bg, T.VOID_PANEL, key)
+            self.assertGreaterEqual(T.contrast(str(d.rtext.cget("fg")), bg), 4.5, key)
+            for n in range(1, 7):
+                tag = d._block_tag((f"h{n}", 0, 0))                           # headings 3-6 exist once a file uses them
+                self.assertGreaterEqual(T.contrast(str(d.rtext.tag_cget(tag, "foreground")), bg), 4.5, f"{key} h{n}")
+            self.assertGreaterEqual(T.contrast(str(d.rtext.tag_cget("r_link", "foreground")), bg), 4.5, key)
+            self.assertGreaterEqual(T.contrast(str(d.rtext.tag_cget("r_c", "foreground")), shade), 4.5, key)
+            self.assertGreaterEqual(T.contrast(str(d.rtext.tag_cget("r_thead", "foreground")), bg), 4.5, key)
+            self.assertEqual(str(d.rtext.tag_cget("rb_code_0_0", "background")), shade, key)
+            for tag in highlight.TAG_NAMES:
+                self.assertGreaterEqual(T.contrast(str(d.rtext.tag_cget("syn_" + tag, "foreground")), shade), 4.5,
+                                        f"{key}:{tag}")
+            self.assertTrue(d.rtext.winfo_ismapped())
+
+    def test_custom_colours_reach_the_formatted_page(self):
+        app, d = self.md()
+        new = app.settings.copy()
+        new.custom_bg, new.custom_text = "#101820", "#EEEEEE"
+        app.apply_settings(new)
+        self.assertEqual(str(d.rtext.cget("bg")), T.VOID_PANEL)
+        self.assertEqual(str(d.rtext.cget("fg")), T.TEXT)
+        self.assertNotEqual(T.VOID_PANEL, T.PRESETS["emerald"]["VOID_PANEL"])           # the custom colour really applied
+
+    def test_zoom_and_font_settings_apply_to_the_formatted_page(self):
+        app, d = self.md()
+        body0, h1_0, code0 = (app.r_fonts[k].cget("size") for k in ("body", "h1", "code"))
+        margin0 = int(str(d.rtext.tag_cget("rb_li_0_0", "lmargin2")))
+        app.zoom(4)
+        body1, h1_1, code1 = (app.r_fonts[k].cget("size") for k in ("body", "h1", "code"))
+        self.assertEqual((body1, code1), (body0 + 4, code0 + 4))
+        self.assertGreater(h1_1, h1_0)
+        self.assertGreater(app.r_fonts["h1"].cget("size"), app.r_fonts["h2"].cget("size"))
+        self.assertGreater(int(str(d.rtext.tag_cget("rb_li_0_0", "lmargin2"))), margin0)    # indents grow with the text
+        app.zoom_reset()
+        self.assertEqual(app.r_fonts["body"].cget("size"), body0)
+        new = app.settings.copy()
+        new.font_size = 14
+        new.text_font = "DejaVu Sans Mono"
+        app.apply_settings(new)
+        self.assertEqual(app.r_fonts["body"].cget("size"), 15)
+        if "DejaVu Sans Mono" in set(__import__("tkinter.font", fromlist=["x"]).families(self.root)):
+            self.assertEqual(app.r_fonts["code"].cget("family"), "DejaVu Sans Mono")
+
+    def test_ctrl_wheel_zoom_works_on_the_formatted_page(self):
+        app, d = self.md()
+        before = app.settings.text_zoom
+        d.rtext.event_generate("<Control-Button-4>")
+        self.assertEqual(app.settings.text_zoom, before + 1)
+
+    def test_no_sideways_scrollbar_when_the_page_fits_even_straight_after_a_tab_switch(self):
+        app = self.make(["readme.md", "notes.md", "garden.py"], markdown_view="rendered")
+        self.root.geometry("1180x900")
+        app.select(app.docs[1])
+        app.select(app.docs[0])
+        self.assertTrue(app.wait_idle(10))
+        self.root.update()                                      # the screenshot path: no extra waiting
+        d = app.docs[0]
+        self.assertEqual(d.hsb.winfo_manager(), "")
+        self.assertGreaterEqual(d.rtext.xview()[1], 0.999)
+
+    def test_the_page_scales_with_the_ui_scale_and_stays_inside_the_window(self):
+        sizes = {}
+        for pct in (100, 200):
+            app = self.make(["readme.md"], markdown_view="rendered", ui_scale=pct)
+            d = app.active
+            for _ in range(5):
+                self.root.update()
+            sizes[pct] = app.r_fonts["body"].metrics("linespace")
+            bbox = d.rtext.bbox(d.rtext.search("Garden Planner", "1.0"))
+            self.assertTrue(bbox)
+            self.assertLess(bbox[0] + bbox[2], d.rtext.winfo_width())
+            app.on_close()
+            self.root = tk.Tk()
+        self.assertGreaterEqual(sizes[200], int(sizes[100] * 1.6))
+
+    # ---- find
+    def test_find_works_in_rendered_and_marks_words_on_the_formatted_page(self):
+        app, d = self.md()
+        app.open_find()
+        app.find_var.set("beds")
+        app._run_find()
+        self.assertEqual(app.find_lbl.cget("text"), "1 of 6")
+        marked = tagged(d.rtext, "find_all")
+        self.assertEqual(len(marked), 6)
+        self.assertTrue(all(m.lower() == "beds" for m in marked))
+        self.assertEqual(tagged(d.rtext, "find_cur"), ["beds"])
+        self.assertEqual(tagged(d.text, "find_all"), [])                      # the hidden source is not touched
+        app.find_step(True)
+        self.assertEqual(app.find_lbl.cget("text"), "2 of 6")
+        app.find_step(False)
+        app.find_step(False)
+        self.assertEqual(app.find_lbl.cget("text"), "6 of 6  (wrapped around)")
+
+    def test_find_scrolls_the_page_to_the_match_and_respects_case(self):
+        path = os.path.join(self.tmp, "findme.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"Paragraph {i} text.\n\n" for i in range(200)) + "A needle here and a Needle there.\n")
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        app.open_find()
+        app.find_var.set("needle")
+        app._run_find()
+        self.assertEqual(app.find_lbl.cget("text"), "1 of 2")
+        self.root.update()
+        self.assertIsNotNone(d.rtext.bbox(d.rtext.tag_ranges("find_cur")[0]))     # the match is on screen
+        app.case_var.set(True)
+        app._run_find()
+        self.assertEqual(app.find_lbl.cget("text"), "1 of 1")
+
+    def test_find_follows_you_between_rendered_and_the_source(self):
+        app, d = self.md()
+        app.open_find()
+        app.find_var.set("garden")
+        app._run_find()
+        in_page = len(tagged(d.rtext, "find_all"))
+        self.assertGreater(in_page, 2)
+        app.btn_syntax._click(None)
+        self.pump(300)
+        self.assertEqual(tagged(d.rtext, "find_all"), [])
+        in_source = len(tagged(d.text, "find_all"))
+        self.assertGreater(in_source, 2)
+        self.assertNotEqual(in_page, in_source)                               # different text, so a different count
+        app.btn_rendered._click(None)
+        app.wait_idle(10)
+        self.pump(300)
+        self.assertEqual(len(tagged(d.rtext, "find_all")), in_page)
+
+    def test_find_not_found_message_in_rendered(self):
+        app, d = self.md()
+        app.open_find()
+        app.find_var.set("zzzzqq")
+        app._run_find()
+        self.assertEqual(app.find_lbl.cget("text"), "Not found")
+
+    # ---- copy, reload, files untouched, big files
+    def test_copy_takes_the_selected_words_from_the_page(self):
+        app, d = self.md()
+        d.rtext.tag_add("sel", d.rtext.search("Garden", "1.0"), d.rtext.search("Garden", "1.0") + "+14c")
+        app.copy_action()
+        self.assertEqual(self.root.clipboard_get(), "Garden Planner")
+
+    def test_copy_with_nothing_selected_takes_the_markdown_source(self):
+        app, d = self.md()
+        app.copy_action()
+        self.assertEqual(self.root.clipboard_get(), fixtures.RICH_MD.rstrip("\n"))
+
+    def test_select_all_on_the_page(self):
+        app, d = self.md()
+        d.rtext.focus_force()
+        d._select_all()
+        self.assertIn("Garden Planner", d.selection())
+        self.assertNotIn("# ", d.selection())
+
+    def test_reload_rebuilds_the_page_from_the_changed_file(self):
+        path = os.path.join(self.tmp, "live.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# First title\n\nhello\n")
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        self.assertIn("First title", d.rtext.get("1.0", "end-1c"))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# Second title\n\n**changed**\n")
+        d.reload()
+        self.assertTrue(app.wait_idle(10))
+        page = d.rtext.get("1.0", "end-1c")
+        self.assertIn("Second title", page)
+        self.assertNotIn("First title", page)
+        self.assertEqual(tagged(d.rtext, "r_b"), ["changed"])
+        self.assertTrue(d.is_rendered())
+
+    def test_rendering_and_switching_never_changes_the_file(self):
+        path = os.path.join(self.tmp, "keep.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(fixtures.RICH_MD)
+        before = snapshot(path)
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        for button in (app.btn_plain, app.btn_syntax, app.btn_rendered):
+            button._click(None)
+            app.wait_idle(10)
+        app.open_find()
+        app.find_var.set("beds")
+        app._run_find()
+        d.rtext.focus_force()
+        for seq in ("<Key-x>", "<BackSpace>", "<Control-s>", "<Control-Shift-S>", "<Control-z>"):
+            d.rtext.event_generate(seq)
+        app.copy_action()
+        self.pump(200)
+        app.on_close()
+        self.assertEqual(snapshot(path), before)
+        self.root = tk.Tk()
+
+    def test_a_big_markdown_file_opens_plain_and_renders_when_asked(self):
+        path = os.path.join(self.tmp, "big.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"## Section {i}\n\nA line with **bold** and `code` and a [link](https://e.example/{i}).\n\n"
+                             for i in range(12000)))
+        self.assertGreater(os.path.getsize(path), 1024 * 1024)
+        app = self.make([path], markdown_view="rendered", syntax_limit_mb=1)
+        d = app.active
+        self.assertEqual(d.view_name(), "plain")
+        self.assertTrue(d.big_plain)
+        self.assertIn("Big file", d._banner[0])
+        self.assertIn("Render it anyway", [b[0] for b in d._banner[1]])
+        self.assertEqual(d.rtext.get("1.0", "end-1c"), "")
+        app.btn_rendered._click(None)
+        self.assertTrue(app.wait_idle(120))
+        self.assertTrue(d.is_rendered())
+        self.assertIn("Section 11999", d.rtext.get("1.0", "end-1c"))
+        self.assertEqual(len(tagged(d.rtext, "r_b")), 12000)
+
+    def test_a_big_file_does_not_freeze_the_window_while_the_page_is_built(self):
+        path = os.path.join(self.tmp, "big2.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"### Part {i}\n\n- item **{i}** with `code`\n- another\n\n" for i in range(12000)))
+        app = self.make([], markdown_view="rendered", syntax_limit_mb=50)
+        app.open_paths([path])
+        worst, end = 0.0, time.time() + 120
+        while time.time() < end:
+            n, took = self.one_event()
+            worst = max(worst, took)
+            d = app.active
+            if d is not None and d.state == READY and d.render_idle() and d.rtext.get("1.0", "1.5"):
+                break
+            time.sleep(0.002)
+        self.assertTrue(app.active.is_rendered())
+        self.assertLess(worst, 0.5, f"one step of the main loop took {worst:.2f}s")
+        self.assertIn("Part 11999", app.active.rtext.get("1.0", "end-1c"))
+
+    def test_leaving_rendered_while_it_is_still_building_is_safe(self):
+        path = os.path.join(self.tmp, "big3.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"- item {i}\n" for i in range(60000)))
+        app = self.make([path], markdown_view="plain", syntax_limit_mb=50)
+        d = app.active
+        app.btn_rendered._click(None)
+        self.pump(60)
+        app.btn_plain._click(None)
+        self.assertTrue(app.wait_idle(30))
+        self.assertEqual(d.view_name(), "plain")
+        self.assertTrue(d.render_idle())
+        app.btn_rendered._click(None)
+        self.assertTrue(app.wait_idle(60))
+        self.assertTrue(d.is_rendered())
+        self.assertIn("item 59999", d.rtext.get("1.0", "end-1c"))
+
+    def test_closing_a_tab_while_it_is_rendering_leaves_no_stray_timers(self):
+        path = os.path.join(self.tmp, "big4.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("".join(f"- item {i}\n" for i in range(60000)))
+        app = self.make([path], markdown_view="plain", syntax_limit_mb=50)
+        d = app.active
+        app.btn_rendered._click(None)
+        self.pump(40)
+        app.close(d)
+        self.pump(300)
+        self.assertEqual(app.docs, [])
+
+    def test_a_file_over_the_page_size_cap_stays_in_the_source_views_with_a_notice(self):
+        from text_viewer import render
+        path = os.path.join(self.tmp, "capped.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# Title\n\n" + "word " * 400)
+        with mock.patch.object(render, "MAX_CHARS", 1000):
+            app = self.make([path], markdown_view="rendered")
+            d = app.active
+            self.assertEqual(d.view_name(), "plain")
+            self.assertIn("too big to show as a page", d._banner[0])
+            app.btn_rendered._click(None)
+            self.assertFalse(d.rendered)
+            self.assertEqual(d.rtext.get("1.0", "end-1c"), "")
+
+    def test_an_empty_markdown_file_renders_as_an_empty_page(self):
+        path = os.path.join(self.tmp, "empty.md")
+        open(path, "w").close()
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        self.assertTrue(d.is_rendered())
+        self.assertEqual(d.rtext.get("1.0", "end-1c"), "")
+
+    def test_emoji_and_odd_characters_render_without_breaking_find(self):
+        path = os.path.join(self.tmp, "emoji.md")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("# Fun 😀\n\n**😀 bold** and `😀` and 名前 | tab\n\n| 名前 | 😀 |\n|---|---|\n| a | b |\n")
+        app = self.make([path], markdown_view="rendered")
+        d = app.active
+        app.open_find()
+        app.find_var.set("😀")
+        app._run_find()
+        self.assertEqual(len(tagged(d.rtext, "find_all")), 4)
+        self.assertEqual(tagged(d.rtext, "r_b"), ["😀 bold"])
 
 
 class GutterTests(GuiCase):

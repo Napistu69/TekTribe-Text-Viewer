@@ -13,6 +13,7 @@ SESSION_MAX = 40
 ZOOM_MIN, ZOOM_MAX = -6, 30
 SYNTAX_LIMIT_CHOICES = (1, 2, 5, 10, 20, 50)   # MB; bigger files open in plain view unless you ask for colour
 VIEW_CHOICES = ("syntax", "plain")
+MARKDOWN_VIEW_CHOICES = ("rendered", "syntax", "plain", "same")   # how .md files open ("same" = like every other file)
 
 
 @dataclass
@@ -30,6 +31,7 @@ class Settings:
     custom_action: str = ""
     # behaviour
     default_view: str = "syntax"     # how a file opens: "syntax" or "plain" (each tab can be switched afterwards)
+    markdown_view: str = "rendered"  # how .md / .markdown / .mdown files open: rendered, syntax, plain or same
     word_wrap: bool = False
     line_numbers: bool = True
     restore_session: bool = True     # reopen last time's tabs on start
@@ -88,6 +90,8 @@ class Settings:
             d.text_zoom = int(min(ZOOM_MAX, max(ZOOM_MIN, round(z))))
         v = raw.get("default_view")
         d.default_view = v if v in VIEW_CHOICES else d.default_view
+        mv = raw.get("markdown_view")
+        d.markdown_view = mv if mv in MARKDOWN_VIEW_CHOICES else d.markdown_view
         lim = raw.get("syntax_limit_mb")
         d.syntax_limit_mb = lim if isinstance(lim, int) and not isinstance(lim, bool) and lim in SYNTAX_LIMIT_CHOICES else d.syntax_limit_mb
         d.last_folder = text("last_folder")

@@ -48,6 +48,43 @@ print("beds:", beds)
 See [the garden map](https://example.invalid/map) for the layout.
 '''
 
+RICH_MD = '''# Garden Planner
+
+A small tool for planning a *kitchen garden*: **what** to plant, `when`, and where.
+
+## Quick start
+
+1. Add your beds
+2. Pick the plants
+   - herbs near the door
+   - tomatoes in full sun
+3. Run the planner
+
+## The beds
+
+| Bed      |   Sun   | Water (L/week) |
+|:---------|:-------:|---------------:|
+| Herbs    |  full   |              2 |
+| Beans    | partial |              3 |
+| Tomatoes |  full   |              4 |
+
+> Water in the morning, not at noon.
+
+```python
+beds = load("beds.json")
+print(len(beds), "beds planned")
+```
+
+---
+
+- [x] Sort the seeds
+- [ ] Label the pots
+
+See the [project page](https://example.invalid/garden) and the plan: ![sketch of the garden](garden.png)
+
+<div align="center">Raw HTML is shown as plain text, never run.</div>
+'''
+
 JSON = '''{
   "garden": "Kitchen garden",
   "beds": 3,
@@ -95,6 +132,7 @@ def build(folder: str) -> dict:
 
     put("garden.py", PY.encode())
     put("notes.md", MD.encode())
+    put("readme.md", RICH_MD.encode())
     put("garden.json", JSON.encode())
     put("plan.yaml", YAML.encode())
     put("run.log", LOG.encode())

@@ -123,7 +123,7 @@ def display_name_for_lexer(lexer) -> str:
 
 
 _PLAIN_EXT = {".txt", ".text", ".csv", ".tsv", ".rtf", ".nfo", ".readme"}
-_EXT_OVERRIDES = {".md": "Markdown", ".markdown": "Markdown", ".mdx": "Markdown", ".log": "Log", ".out": "Log",
+_EXT_OVERRIDES = {".md": "Markdown", ".markdown": "Markdown", ".mdown": "Markdown", ".mdx": "Markdown", ".log": "Log", ".out": "Log",
                   ".ini": "INI", ".cfg": "INI", ".conf": "INI", ".toml": "TOML", ".jsonl": "JSON", ".ndjson": "JSON",
                   ".yml": "YAML", ".yaml": "YAML", ".json": "JSON", ".ps1": "PowerShell", ".psm1": "PowerShell",
                   ".bat": "Batch file", ".cmd": "Batch file", ".ts": "TypeScript", ".tsx": "TypeScript",

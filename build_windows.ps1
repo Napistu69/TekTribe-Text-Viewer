@@ -8,7 +8,7 @@
   Safety:
     * Copies the source into -BuildRoot\src and builds there. Nothing is written back to the source folder.
     * Refuses to run if the source or build root is inside C:\TekTribe or a Proton Drive folder.
-    * Needs internet only for "pip install" (Pillow, Pygments, PyInstaller). The finished .exe makes no network calls
+    * Needs internet only for "pip install" (Pillow, Pygments, mistune, PyInstaller). The finished .exe makes no network calls
       except the update check you trigger yourself.
 #>
 param(
@@ -40,7 +40,7 @@ if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }   # only our own copy
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 foreach ($item in @("app.py", "text_viewer", "assets", "tests", "tools", "tektribe_text_viewer.spec",
                     "requirements.txt", "requirements-build.txt",
-                    "LICENSE", "CHANGELOG.md", "README.md", "build_windows.ps1")) {
+                    "LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1")) {
   Copy-Item -Recurse -Force (Join-Path $Src $item) $Work
 }
 

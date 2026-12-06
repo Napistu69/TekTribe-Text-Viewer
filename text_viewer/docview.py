@@ -15,6 +15,7 @@ from tkinter import ttk
 
 from . import highlight as H
 from . import reader
+from . import render
 from . import theme as T
 from .reader import MB, LoadedText, ViewerError
 from .scaling import hair, px
@@ -45,8 +46,12 @@ class DocView(tk.Frame):
         self.state = LOADING
         self.info: LoadedText | None = None
         self.error_text = ""
-        self.syntax_on = app.settings.default_view == "syntax"
         self.language = H.AUTO
+        self.syntax_on = app.settings.default_view == "syntax"
+        self.rendered = False                   # Rendered view (Markdown shown as a formatted page)
+        md = app.settings.markdown_view
+        if md != "same" and render.is_markdown_name(self.path):
+            self.rendered, self.syntax_on = md == "rendered", md == "syntax"
         self.detected = H.PLAIN
         self.wrap = bool(app.settings.word_wrap)
         self.stamp: tuple | None = None
@@ -68,6 +73,14 @@ class DocView(tk.Frame):
         self._missing_noted = False
         self._force_text = False
         self._xrange = (0.0, 1.0)
+        self._r_busy = False                    # the Rendered page is still being built
+        self._r_done = False                    # the Rendered page holds the whole file
+        self._r_gen = 0
+        self._r_iter = None
+        self._r_blocks: dict = {}               # block style key -> tag name
+        self._r_links: dict = {}                # line -> [(start col, end col, url)] for clickable links
+        self._r_last_paint = 0.0
+        self._r_frac = 0.0                      # where to scroll to once the page is built
         self._build()
         self.restyle()
 
@@ -82,8 +95,14 @@ class DocView(tk.Frame):
         self.text = tk.Text(self.body, wrap="word" if self.wrap else "none", undo=False, state="disabled",
                             borderwidth=0, highlightthickness=0, padx=px(8), pady=px(4), cursor="xterm",
                             exportselection=False, takefocus=True, font=self.app.f_text,
-                            yscrollcommand=self._on_yscroll, xscrollcommand=self._on_xscroll)
+                            yscrollcommand=lambda a, b: self._on_yscroll(a, b, self.text),
+                            xscrollcommand=lambda a, b: self._on_xscroll(a, b, self.text))
         self.hsb.configure(command=self.text.xview)
+        self.rtext = tk.Text(self.body, wrap="word", undo=False, state="disabled", borderwidth=0, highlightthickness=0,
+                             padx=px(28), pady=px(14), cursor="arrow", exportselection=False, takefocus=True,
+                             font=self.app.r_fonts["body"], spacing2=px(2),
+                             yscrollcommand=lambda a, b: self._on_yscroll(a, b, self.rtext),
+                             xscrollcommand=lambda a, b: self._on_xscroll(a, b, self.rtext))
         self.panel = tk.Frame(self.body, bg=T.VOID_PANEL)           # shown instead of the text for binary / error
         self.vsb.pack(side="right", fill="y")
         self.hsb.pack(side="bottom", fill="x")
@@ -95,6 +114,7 @@ class DocView(tk.Frame):
             self.text.tag_configure(name)
         for name in ("find_all", "goto", "find_cur", "sel"):
             self.text.tag_raise(name)
+        self._build_rendered_tags()
         t = self.text
         t.bind("<Button-1>", self._click, add="+")
         t.bind("<ButtonRelease-1>", lambda e: self._notify(), add="+")
@@ -104,6 +124,12 @@ class DocView(tk.Frame):
         t.bind("<Configure>", lambda e: self.schedule_gutter())
         for seq, d in (("<Control-MouseWheel>", None), ("<Control-Button-4>", 1), ("<Control-Button-5>", -1)):
             t.bind(seq, lambda e, d=d: self._zoom_wheel(e, d))
+            self.rtext.bind(seq, lambda e, d=d: self._zoom_wheel(e, d))
+        r = self.rtext
+        r.bind("<Button-1>", self._click, add="+")
+        r.bind("<Control-a>", self._select_all)
+        r.bind("<Control-A>", self._select_all)
+        r.bind("<Configure>", lambda e: self._r_resized(), add="+")
 
     def restyle(self):
         """Apply the current theme and fonts. Safe to call any time (settings changes, theme switch)."""
@@ -115,6 +141,7 @@ class DocView(tk.Frame):
                             selectforeground=T.ICE, inactiveselectbackground=T.TEAL_DIM, font=self.app.f_text,
                             padx=px(8), pady=px(4))
         self.gutter.configure(bg=T.VOID)
+        self._style_rendered()
         self.text.tag_configure("find_all", background=T.mix(T.AMBER, T.VOID_PANEL, 0.62))
         self.text.tag_configure("find_cur", background=T.GOLD, foreground=T.TEXT_ON_GOLD)
         self.text.tag_configure("goto", background=T.TEAL_DIM)
@@ -131,12 +158,16 @@ class DocView(tk.Frame):
         for tag in H.TAG_NAMES:
             on = self.syntax_on
             self.text.tag_configure(H.SYN_PREFIX + tag, foreground=cols[tag] if on else "")
+        code_cols = H.syntax_colours(T.active(), T.VOID_RAISED)          # fenced code sits on a shaded box
+        for tag in H.TAG_NAMES:
+            self.rtext.tag_configure(H.SYN_PREFIX + tag, foreground=code_cols[tag])
 
     def _relayout(self):
         """Show the right parts: text + gutter + scrollbars, or the notice panel."""
         if self.state in (BINARY, ERROR):
             self.gutter.pack_forget()
             self.text.pack_forget()
+            self.rtext.pack_forget()
             self.vsb.pack_forget()
             self.hsb.pack_forget()
             self.panel.pack(fill="both", expand=True)
@@ -146,24 +177,38 @@ class DocView(tk.Frame):
         self.hsb.pack_forget()
         self.gutter.pack_forget()
         self.text.pack_forget()
+        self.rtext.pack_forget()
         self.vsb.pack(side="right", fill="y")
-        if self.app.settings.line_numbers:
-            self.gutter.pack(side="left", fill="y")
-        self.text.pack(side="left", fill="both", expand=True)
+        self.hsb.configure(command=self.shown.xview)
+        try:
+            self._xrange = tuple(float(v) for v in self.shown.xview())     # the widget on show, not the one just hidden
+        except (tk.TclError, ValueError):
+            self._xrange = (0.0, 1.0)
+        if self.is_rendered():
+            self.gutter.delete("all")
+            self.rtext.pack(side="left", fill="both", expand=True)       # no line numbers on a formatted page
+        else:
+            if self.app.settings.line_numbers:
+                self.gutter.pack(side="left", fill="y")
+            self.text.pack(side="left", fill="both", expand=True)
         self._place_hsb()
 
     def _place_hsb(self):
         """The sideways scrollbar shows only when lines are wider than the window (and wrap is off)."""
         if getattr(self, "_placing_hsb", False):
             return
-        need = not self.wrap and self._xrange[1] - self._xrange[0] < 0.999
+        try:
+            self._xrange = tuple(float(v) for v in self.shown.xview())     # ask the widget, not the last message
+        except (tk.TclError, ValueError):
+            pass
+        need = (self.is_rendered() or not self.wrap) and self._xrange[1] - self._xrange[0] < 0.999
         mapped = bool(self.hsb.winfo_manager())
         if need == mapped:
             return
         self._placing_hsb = True
         try:
             if need:
-                anchor = self.gutter if self.gutter.winfo_manager() else self.text
+                anchor = self.gutter if self.gutter.winfo_manager() else self.shown
                 self.hsb.pack(side="bottom", fill="x", before=anchor)
             else:
                 self.hsb.pack_forget()
@@ -235,6 +280,7 @@ class DocView(tk.Frame):
         self.state = LOADING
         self.progress = "Loading…"
         self._cancel_hl()
+        self._reset_render()
         self._set_text("")
         self._relayout()
         self._paint_panel()
@@ -329,18 +375,29 @@ class DocView(tk.Frame):
             self.banner(note, warn=True, key="note")
         limit = self.app.settings.syntax_limit_mb * MB
         self.big_plain = self._chars > limit
-        if self.big_plain and self.syntax_on and not self._force_text:
-            self.syntax_on = False
+        if self.rendered and self._chars > render.MAX_CHARS:
+            self.rendered = False
+            self.banner(f"This file is too big to show as a page (over {render.MAX_CHARS // MB} MB), so it opened in "
+                        "plain view.", warn=True, key="render")
+        if self.big_plain and (self.syntax_on or self.rendered) and not self._force_text:
+            wanted_render = self.rendered
+            self.syntax_on = self.rendered = False
             mb = self._chars / MB
-            self.banner(f"Big file ({mb:.0f} MB): opened in plain view so it stays quick. Click Syntax to colour it "
-                        "anyway (this can take a while).", buttons=[("Colour it anyway", lambda: self.set_syntax(True))],
-                        key="big")
+            buttons = [("Colour it anyway", lambda: self.set_syntax(True))]
+            if self.can_render():
+                buttons.append(("Render it anyway", self.set_rendered))
+            self.banner(f"Big file ({mb:.0f} MB): opened in plain view so it stays quick. Click Syntax"
+                        f"{' or Rendered' if self.can_render() else ''} to colour it anyway (this can take a while).",
+                        buttons=buttons, key="big")
         self._apply_syntax_tags()
+        self._relayout()
         self.schedule_gutter(immediate=True)
         if self.syntax_on:
             self._start_highlight()
         else:
             self._release_source()
+        if self.rendered:
+            self._start_render()
         self._notify()
         self.app.on_doc_ready(self)
 
@@ -381,9 +438,11 @@ class DocView(tk.Frame):
         return self.detected if self.language == H.AUTO else self.language
 
     def set_syntax(self, on: bool):
+        """The Plain / Syntax buttons. Both leave the Rendered view."""
         if self.state != READY and self.state != LOADING:
             self.syntax_on = on
             return
+        self._leave_rendered()
         self.syntax_on = on
         self.clear_banner("big")
         self._apply_syntax_tags()
@@ -395,6 +454,10 @@ class DocView(tk.Frame):
 
     def set_language(self, name: str):
         self.language = name or H.AUTO
+        if self.rendered and not self.can_render():             # not Markdown any more: fall back to colours
+            self._leave_rendered()
+            self.syntax_on = True
+            self._apply_syntax_tags()
         if self.state == READY:
             self._reset_highlight()
             if self.syntax_on:
@@ -488,6 +551,306 @@ class DocView(tk.Frame):
         """True when loading and colouring have both finished (or colouring is off). For tests and screenshots."""
         return self.state != LOADING and (self._hl_gen is None or not self.syntax_on)
 
+    # ------------------------------------------------------------------ Rendered view (Markdown as a formatted page)
+    def can_render(self) -> bool:
+        """Rendered is for Markdown: .md / .markdown / .mdown, or any file you set the language of to Markdown."""
+        if self.language == H.AUTO:
+            return render.is_markdown_name(self.path)
+        return self.language == "Markdown"
+
+    def is_rendered(self) -> bool:
+        """True while the formatted page (not the source text) is what the tab shows."""
+        return self.rendered and self.state == READY
+
+    @property
+    def shown(self) -> tk.Text:
+        """The text widget you are looking at: the source text, or the formatted page."""
+        return self.rtext if self.is_rendered() else self.text
+
+    def view_name(self) -> str:
+        return "rendered" if self.rendered else ("syntax" if self.syntax_on else "plain")
+
+    def set_rendered(self) -> bool:
+        """Switch this tab to the formatted page. False (and nothing changes) if the file is not Markdown."""
+        if not self.can_render():
+            return False
+        if self.rendered:
+            return True
+        if self.state == READY and self._chars > render.MAX_CHARS:
+            self.banner(f"This file is too big to show as a page (over {render.MAX_CHARS // MB} MB). Plain and Syntax "
+                        "views still work.", warn=True, key="render")
+            return False
+        frac = self.shown.yview()[0] if self.state == READY else 0.0
+        self.rendered = True
+        self.clear_banner("big")
+        self.clear_find()
+        if self.state == READY:
+            self._r_frac = frac
+            self._relayout()
+            self._start_render()
+            self.shown.focus_set()
+        self._notify()
+        return True
+
+    def _leave_rendered(self):
+        if not self.rendered:
+            return
+        frac = self.rtext.yview()[0] if self.state == READY else 0.0
+        self._cancel_render()
+        self.rendered = False
+        self.clear_find()
+        if self.state == READY:
+            self._relayout()
+            self.schedule_gutter(immediate=True)
+            self.text.update_idletasks()
+            self.text.yview_moveto(frac)
+
+    def render_idle(self) -> bool:
+        """True when the formatted page is complete (or not wanted). For tests and screenshots."""
+        return not self._r_busy
+
+    def _cancel_render(self):
+        self._r_gen += 1
+        self._cancel("render")
+        self._r_iter = None
+        self._r_busy = False
+
+    def _reset_render(self):
+        """Forget the formatted page (the file is being read again)."""
+        self._cancel_render()
+        self._r_done = False
+        self._r_links = {}
+        self.rtext.configure(state="normal")
+        self.rtext.delete("1.0", "end")
+        self.rtext.configure(state="disabled")
+
+    def _start_render(self):
+        """Parse the Markdown on a helper thread, then fill the page in small slices so the window stays alive."""
+        if self.state != READY or not self.rendered or self._r_busy:
+            return
+        if self._r_done:
+            self._finish_render(first=False)
+            return
+        self._cancel_render()
+        gen = self._r_gen
+        self._r_busy = True
+        self._r_links = {}
+        self.rtext.configure(state="normal")
+        self.rtext.delete("1.0", "end")
+        self.rtext.configure(state="disabled")
+        source = self.text.get("1.0", "end-1c")
+        job = {"done": False, "tokens": None, "error": ""}
+
+        def work():
+            try:
+                job["tokens"] = render.parse(source)
+            except BaseException as exc:                       # RecursionError etc.: never kill the helper silently
+                job["error"] = exc.__class__.__name__
+            job["done"] = True
+
+        threading.Thread(target=work, daemon=True).start()
+        self.progress = "Rendering…"
+        self._later("render", 10, lambda: self._poll_render(job, gen))
+        self._notify(light=True)
+
+    def _poll_render(self, job, gen):
+        if self.closed or gen != self._r_gen:
+            return
+        if not job["done"]:
+            self._later("render", 15, lambda: self._poll_render(job, gen))
+            return
+        if job["error"]:
+            self._r_busy = False
+            self.progress = ""
+            self.rendered = False
+            self.syntax_on = True
+            self.banner("This file could not be shown as a formatted page, so the source is shown with colours "
+                        f"instead ({job['error']}).", warn=True, key="render")
+            self._apply_syntax_tags()
+            self._relayout()
+            self.schedule_gutter(immediate=True)
+            self._start_highlight()
+            self._notify()
+            return
+        self._r_iter = render.segments(job["tokens"])
+        job["tokens"] = None
+        self._render_tick(gen)
+
+    def _render_tick(self, gen):
+        if self.closed or gen != self._r_gen or self._r_iter is None:
+            return
+        t0 = time.perf_counter()
+        r = self.rtext
+        r.configure(state="normal")
+        try:
+            while True:
+                try:
+                    batch = next(self._r_iter)
+                except StopIteration:
+                    self._r_iter = None
+                    break
+                self._insert_segments(batch)
+                if time.perf_counter() - t0 > HL_BUDGET:
+                    break
+        finally:
+            r.configure(state="disabled")
+        if self._r_iter is None:
+            self._r_busy, self._r_done = False, True
+            self.progress = ""
+            self._finish_render(first=True)
+            return
+        now = time.perf_counter()
+        if now - self._r_last_paint > 0.3:
+            self.progress = f"Rendering {min(99, int(self._r_iter.fraction * 100))}%"
+            self._r_last_paint = now
+            self._notify(light=True)
+        self._later("render", 4, lambda: self._render_tick(gen))
+
+    def _insert_segments(self, batch):
+        r = self.rtext
+        for seg in batch:
+            tags = (self._block_tag(seg.block),) + seg.inline
+            if seg.url:
+                start = r.index("end-1c")
+                r.insert("end", seg.text, tags)
+                end = r.index("end-1c")
+                line, c0 = (int(x) for x in start.split("."))
+                eline, c1 = (int(x) for x in end.split("."))
+                if eline == line:
+                    self._r_links.setdefault(line, []).append((c0, c1, seg.url))
+            else:
+                r.insert("end", seg.text, tags)
+
+    def _finish_render(self, first: bool):
+        self.rtext.update_idletasks()
+        self.rtext.yview_moveto(self._r_frac)
+        self._r_frac = 0.0
+        self._place_hsb()
+        self._notify()
+        self.app.on_view_ready(self)
+
+    # tag names: one per kind of paragraph, e.g. rb_h2_0_0 (heading 2, no quote, no list) or rb_li_0_1
+    def _block_tag(self, key: tuple) -> str:
+        name = self._r_blocks.get(key)
+        if name is None:
+            name = "rb_%s_%d_%d" % key
+            self._r_blocks[key] = name
+            self.rtext.tag_configure(name)
+            self.rtext.tag_lower(name)                  # inline styles, colours, find and selection stay above
+            self._style_block(name, key)
+        return name
+
+    def _build_rendered_tags(self):
+        r = self.rtext
+        for name in ("r_b", "r_i", "r_bi", "r_s", "r_img", "r_html", "r_task", "r_thead", "r_tborder", "r_c",
+                     "r_deadlink", "r_link"):
+            r.tag_configure(name)
+        for tag in H.TAG_NAMES:
+            r.tag_configure(H.SYN_PREFIX + tag)
+        for name in ("find_all", "find_cur", "goto", "sel"):
+            r.tag_configure(name)
+        for name in ("find_all", "goto", "find_cur", "sel"):
+            r.tag_raise(name)
+        r.tag_bind("r_link", "<Enter>", self._link_enter)
+        r.tag_bind("r_link", "<Leave>", lambda e: self.rtext.configure(cursor="arrow"))
+        r.tag_bind("r_link", "<ButtonRelease-1>", self._link_click)
+
+    def _style_rendered(self):
+        """Colours, fonts and spacing of the formatted page, from the current theme and zoom. Safe to repeat."""
+        r, f = self.rtext, self.app.r_fonts
+        panel, shade = T.VOID_PANEL, T.VOID_RAISED
+        r.configure(bg=panel, fg=T.TEXT, insertbackground=T.CYAN, selectbackground=T.TEAL_DIM, selectforeground=T.ICE,
+                    inactiveselectbackground=T.TEAL_DIM, font=f["body"], padx=px(28), pady=px(14))
+        r.tag_configure("find_all", background=T.mix(T.AMBER, panel, 0.62))
+        r.tag_configure("find_cur", background=T.GOLD, foreground=T.TEXT_ON_GOLD)
+        r.tag_configure("goto", background=T.TEAL_DIM)
+        r.tag_configure("sel", background=T.TEAL_DIM, foreground=T.ICE)
+        r.tag_configure("r_b", font=f["b"])
+        r.tag_configure("r_i", font=f["i"])
+        r.tag_configure("r_bi", font=f["bi"])
+        r.tag_configure("r_s", overstrike=True, foreground=T.TEXT_MUTED)
+        r.tag_configure("r_img", font=f["i"], foreground=T.TEXT_MUTED)
+        r.tag_configure("r_html", font=f["code"], foreground=T.TEXT_MUTED)
+        r.tag_configure("r_task", foreground=H.ensure_contrast(T.TEAL, panel))
+        r.tag_configure("r_thead", font=f["code_b"], foreground=H.ensure_contrast(T.GOLD, panel))
+        r.tag_configure("r_tborder", foreground=T.mix(T.TEXT_MUTED, panel, 0.35))
+        r.tag_configure("r_c", font=f["code"], background=shade, foreground=H.ensure_contrast(T.AMBER, shade))
+        r.tag_configure("r_deadlink", foreground=T.TEXT_MUTED)
+        r.tag_configure("r_link", foreground=H.ensure_contrast(T.CYAN, panel), underline=True)
+        for key, name in self._r_blocks.items():
+            self._style_block(name, key)
+
+    def _style_block(self, name: str, key: tuple):
+        kind, qd, ld = key
+        r, f = self.rtext, self.app.r_fonts
+        em = max(6, f["body"].measure("M"))
+        panel, shade = T.VOID_PANEL, T.VOID_RAISED
+        quote = int(qd * em * 0.8)
+        ind = int(em * 2.2)
+        base = quote + ld * ind
+        opts = dict(font=f["body"], foreground=T.TEXT, background="", lmargin1=base, lmargin2=base, spacing1=0,
+                    spacing3=0, wrap="word", tabs="", lmargincolor="")
+        if qd:
+            tint = T.mix(T.TEAL, panel, 0.55) if ld == 0 else shade
+            opts.update(background=T.mix(T.TEAL, panel, 0.9), lmargincolor=tint)
+        gap = int(em * 0.7)
+        if kind == "p":
+            opts.update(spacing3=gap)
+        elif kind[0] == "h" and kind[1:].isdigit():
+            n = int(kind[1:])
+            colour = (T.GOLD, T.GOLD, T.CYAN, T.CYAN, T.TEXT, T.TEXT_MUTED)[n - 1]
+            opts.update(font=f[kind], foreground=H.ensure_contrast(colour, panel),
+                        spacing1=int(em * (0.9 if n <= 2 else 0.5)), spacing3=int(em * 0.45))
+        elif kind == "li":
+            text_at = quote + (ld + 1) * ind
+            opts.update(lmargin1=quote + int(ld * ind + ind * 0.35), lmargin2=text_at, tabs=(text_at,),
+                        spacing3=int(em * 0.25))
+        elif kind in ("code", "codepad"):
+            pad = int(em * 0.8)
+            opts.update(font=f["code"] if kind == "code" else f["tiny"], background=shade, wrap="none",
+                        lmargin1=base + pad, lmargin2=base + pad, lmargincolor=shade if ld == 0 and not qd else "")
+            if kind == "code":
+                opts.update(foreground=T.TEXT)
+        elif kind == "table":
+            opts.update(font=f["code"], wrap="none", spacing1=0, spacing3=0)
+        elif kind == "html":
+            opts.update(font=f["code"], foreground=T.TEXT_MUTED, wrap="char")
+        elif kind == "gap":
+            opts.update(font=f["tiny"], spacing3=int(em * 0.45), background="", lmargincolor="")
+        elif kind == "hr":
+            opts.update(font=f["rule"], background=T.mix(T.TEXT_MUTED, panel, 0.45), lmargincolor="")
+        for k, v in opts.items():
+            try:
+                r.tag_configure(name, **{k: v})
+            except tk.TclError:                              # an older Tk without this option: skip it
+                pass
+
+    # links: only http and https, only on a click, and never anything fetched here
+    def _url_at(self, x: int, y: int) -> str:
+        line, col = (int(v) for v in self.rtext.index(f"@{x},{y}").split("."))
+        for c0, c1, url in self._r_links.get(line, ()):
+            if c0 <= col < c1:
+                return url
+        return ""
+
+    def _link_enter(self, event):
+        self.rtext.configure(cursor="hand2")
+        url = self._url_at(event.x, event.y)
+        if url:
+            self.app.flash(url, 4000)
+
+    def _link_click(self, event):
+        if self.rtext.tag_ranges("sel"):                      # the mouse was used to select text, not to click
+            return
+        url = self._url_at(event.x, event.y)
+        if url:
+            self.app.open_link(url)
+
+    def _r_resized(self):
+        """The formatted page changed width: scrollbar need may have changed."""
+        if self.is_rendered():
+            self._later("hsb", 16, self._place_hsb)
+
     # ------------------------------------------------------------------ view options
     def set_wrap(self, on: bool):
         self.wrap = bool(on)
@@ -498,6 +861,7 @@ class DocView(tk.Frame):
 
     def on_options_changed(self):
         """Settings changed line numbers or fonts."""
+        self._style_rendered()
         self._relayout()
         self.schedule_gutter(immediate=True)
 
@@ -547,7 +911,7 @@ class DocView(tk.Frame):
 
     def gutter_ready(self) -> bool:
         """True when the line-number gutter is up to date, or does not need to be (hidden / not ready to show)."""
-        if self.closed or not self.app.settings.line_numbers or self.state != READY:
+        if self.closed or not self.app.settings.line_numbers or self.state != READY or self.is_rendered():
             return True
         if not self.gutter.winfo_manager():
             return True
@@ -560,6 +924,9 @@ class DocView(tk.Frame):
         # Do not queue another draw while a draw is already running: changing the gutter width
         # fires the text widget's <Configure>, which would otherwise reschedule forever.
         if self.closed or not self.app.settings.line_numbers or getattr(self, "_drawing_gutter", False):
+            return
+        if self.is_rendered():                                  # the formatted page has no line numbers
+            self._cancel_gutter_job()
             return
         if immediate:
             self._cancel_gutter_job()
@@ -585,7 +952,7 @@ class DocView(tk.Frame):
 
     def _draw_gutter(self):
         self._gutter_job = None
-        if self.closed or not self.app.settings.line_numbers:
+        if self.closed or not self.app.settings.line_numbers or self.is_rendered():
             return
         if not self._draw_gutter_if_ready():
             # The text area cannot report line positions yet. Try again shortly; do not leave it blank.
@@ -637,11 +1004,15 @@ class DocView(tk.Frame):
                 break
             idx = self.text.index(f"{nxt} display linestart")
 
-    def _on_yscroll(self, first, last):
+    def _on_yscroll(self, first, last, sender=None):
+        if sender is not None and sender is not self.shown:          # the hidden one is not on screen
+            return
         self.vsb.set(first, last)
         self.schedule_gutter()
 
-    def _on_xscroll(self, first, last):
+    def _on_xscroll(self, first, last, sender=None):
+        if sender is not None and sender is not self.shown:
+            return
         self.hsb.set(first, last)
         rng = (float(first), float(last))
         if rng != self._xrange:
@@ -649,14 +1020,15 @@ class DocView(tk.Frame):
             self._later("hsb", 16, self._place_hsb)
 
     def _yview(self, *args):
-        self.text.yview(*args)
+        self.shown.yview(*args)
 
     # ------------------------------------------------------------------ cursor, selection, copy
     def _click(self, event):
         self.text.focus_set()
 
     def _select_all(self, _e=None):
-        self.text.tag_add("sel", "1.0", "end-1c")
+        t = self.shown
+        t.tag_add("sel", "1.0", "end-1c")
         return "break"
 
     def _zoom_wheel(self, event, d):
@@ -665,12 +1037,13 @@ class DocView(tk.Frame):
         return "break"
 
     def cursor_pos(self) -> tuple[int, int]:
-        line, col = self.text.index("insert").split(".")
+        line, col = self.shown.index("insert").split(".")
         return int(line), int(col) + 1
 
     def selection(self) -> str:
-        if self.text.tag_ranges("sel"):
-            return self.text.get("sel.first", "sel.last")
+        t = self.shown
+        if t.tag_ranges("sel"):
+            return t.get("sel.first", "sel.last")
         return ""
 
     def whole_text(self) -> str:
@@ -693,9 +1066,17 @@ class DocView(tk.Frame):
     # Searching is done here in Python, in blocks of lines fetched from the text area. Tk's own search can
     # crash the whole program on text that contains emoji, so it is not used.
     def clear_find(self):
-        self.text.tag_remove("find_all", "1.0", "end")
-        self.text.tag_remove("find_cur", "1.0", "end")
+        for t in (self.text, self.rtext):
+            t.tag_remove("find_all", "1.0", "end")
+            t.tag_remove("find_cur", "1.0", "end")
         self._find_starts = []
+
+    def find_lines(self) -> int:
+        """Number of lines in whichever page is on screen (source text, or the formatted page)."""
+        try:
+            return int(self.shown.index("end-1c").split(".")[0])
+        except (tk.TclError, ValueError):
+            return 1
 
     @staticmethod
     def _regex(query: str, match_case: bool):
@@ -710,13 +1091,13 @@ class DocView(tk.Frame):
             a = first
             while a <= last:
                 b = min(last, a + BLOCK_LINES - 1)
-                yield a, self.text.get(f"{a}.0", f"{b}.0 lineend")
+                yield a, self.shown.get(f"{a}.0", f"{b}.0 lineend")
                 a = b + 1
         else:
             b = last
             while b >= first:
                 a = max(first, b - BLOCK_LINES + 1)
-                yield a, self.text.get(f"{a}.0", f"{b}.0 lineend")
+                yield a, self.shown.get(f"{a}.0", f"{b}.0 lineend")
                 b = a - 1
 
     @staticmethod
@@ -737,12 +1118,13 @@ class DocView(tk.Frame):
 
     def find_all(self, query: str, match_case: bool) -> tuple[int, bool]:
         """Mark every match (when there are not too many). -> (count, capped)."""
-        self.text.tag_remove("find_all", "1.0", "end")
+        t = self.shown
+        t.tag_remove("find_all", "1.0", "end")
         self._find_starts = []
         rx = self._regex(query, match_case)
         if rx is None:
             return 0, False
-        total = self.total_lines()
+        total = self.find_lines()
         n, capped, t0 = 0, False, time.perf_counter()
         spans = []
         for first, block in self._blocks(1, total):
@@ -761,12 +1143,12 @@ class DocView(tk.Frame):
             for l, c, ln in spans:
                 flat += [f"{l}.{c}", f"{l}.{c + ln}"]
             for i in range(0, len(flat), 4000):
-                self.text.tag_add("find_all", *flat[i:i + 4000])
+                t.tag_add("find_all", *flat[i:i + 4000])
         return n, capped
 
     def _scan(self, rx, forward: bool, line: int, col: int, wrap: bool = False):
         """First match after (forward) or before (backward) the position (line, tk column). -> (line, col, length) or None."""
-        total = self.total_lines()
+        total = self.find_lines()
         if forward:
             if not wrap:
                 spans = ((line, total, line, col), (line + 1, total, None, None)) if line < total else ((line, total, line, col),)
@@ -794,20 +1176,21 @@ class DocView(tk.Frame):
 
     def find(self, query: str, forward: bool = True, match_case: bool = False, stay: bool = False) -> tuple[bool, bool]:
         """Go to the next/previous match. -> (found, wrapped). `stay` re-searches from the current match (typing)."""
+        t = self.shown
         rx = self._regex(query, match_case)
         if rx is None or self.state != READY:
-            self.text.tag_remove("find_cur", "1.0", "end")
+            t.tag_remove("find_cur", "1.0", "end")
             return False, False
-        cur = self.text.tag_ranges("find_cur")
+        cur = t.tag_ranges("find_cur")
         if cur:
             s_idx, e_idx = str(cur[0]), str(cur[1])
             start = s_idx if (stay or not forward) else e_idx
         else:
-            sel = self.text.tag_ranges("sel")
+            sel = t.tag_ranges("sel")
             if sel and not stay:
                 start = str(sel[1 if forward else 0])
             else:
-                start = self.text.index("@0,0") if self._find_pos == "1.0" else self._find_pos
+                start = t.index("@0,0") if self._find_pos == "1.0" else self._find_pos
         line, col = (int(x) for x in start.split("."))
         hit = self._scan(rx, forward, line, col)
         wrapped = False
@@ -815,20 +1198,20 @@ class DocView(tk.Frame):
             wrapped = True
             hit = self._scan(rx, forward, line, col, wrap=True)
         if hit is None:
-            self.text.tag_remove("find_cur", "1.0", "end")
+            t.tag_remove("find_cur", "1.0", "end")
             return False, False
         ln, c, length = hit
-        self.text.tag_remove("find_cur", "1.0", "end")
-        self.text.tag_add("find_cur", f"{ln}.{c}", f"{ln}.{c + length}")
-        self.text.mark_set("insert", f"{ln}.{c}")
-        self.text.see(f"{ln}.{c}")
+        t.tag_remove("find_cur", "1.0", "end")
+        t.tag_add("find_cur", f"{ln}.{c}", f"{ln}.{c + length}")
+        t.mark_set("insert", f"{ln}.{c}")
+        t.see(f"{ln}.{c}")
         self._find_pos = f"{ln}.{c}"
         self.schedule_gutter(immediate=True)
         return True, wrapped
 
     def match_rank(self) -> int:
         """1-based position of the current match among the counted matches, or 0 if unknown."""
-        cur = self.text.tag_ranges("find_cur")
+        cur = self.shown.tag_ranges("find_cur")
         if not cur or not self._find_starts:
             return 0
         key = tuple(int(x) for x in str(cur[0]).split("."))
@@ -881,6 +1264,8 @@ class DocView(tk.Frame):
         for name in list(self._afters):
             self._cancel(name)
         self._cancel_gutter_job()
+        self._r_gen += 1
+        self._r_iter = None
         self._job = None
         self._hl_gen = None
         self._src = None
@@ -901,4 +1286,5 @@ class DocView(tk.Frame):
             "language": self.effective_language() if self.state == READY else "",
             "progress": self.progress,
             "state": self.state,
+            "view": self.view_name(),
         }

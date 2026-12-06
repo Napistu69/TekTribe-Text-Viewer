@@ -32,14 +32,15 @@ def grab(win, path):
     print("saved", path, f"{w}x{h}")
 
 
-def make_app(samples, theme, scale, geometry, **kw):
+def make_app(samples, theme, scale, geometry, tabs=None, **kw):
     root = tk.Tk()
     root.geometry("+30+30")
     s = Settings()
     s.theme, s.ui_scale, s.remember_window = theme, scale, False
+    s.markdown_view = "same"            # the Syntax / Plain shots of notes.md stay source views
     for k, v in kw.items():
         setattr(s, k, v)
-    app = App(root, s, open_paths=[samples[n] for n in TABS], restore=False)
+    app = App(root, s, open_paths=[samples[n] for n in (tabs or TABS)], restore=False)
     root.geometry(geometry)
     app.wait_idle(60)
     return root, app
@@ -91,6 +92,27 @@ def shoot(outdir, big=False):
         if not big and theme_name == "light":
             select(app, "run.log")
             grab(root, os.path.join(outdir, "ui-light-log.png"))
+        app.on_close()
+
+    # Rendered view: a sample README with headings, lists, a table, a quote and code
+    rtabs = ["readme.md", "notes.md", "garden.py"]
+    rgeo = "2400x1500+30+30" if big else "1180x900+30+30"
+    for theme_name in (("emerald", "light") if not big else ("emerald",)):
+        name = "dark" if theme_name == "emerald" else "light"
+        root, app = make_app(samples, theme_name, scale, rgeo, tabs=rtabs, markdown_view="rendered")
+        select(app, "readme.md")
+        for _ in range(10):
+            root.update()
+        grab(root, os.path.join(outdir, f"{tag or 'ui'}-{name}-rendered.png"))
+        if not big and theme_name == "emerald":
+            app.open_find()
+            app.find_var.set("beds")
+            root.update()
+            root.after(200)
+            for _ in range(15):
+                root.update()
+            grab(root, os.path.join(outdir, "ui-dark-rendered-find.png"))
+            app.close_find()
         app.on_close()
 
     if not big:

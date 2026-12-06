@@ -1,5 +1,7 @@
 # Runtime (tkinter ships with the python.org Windows installer)
 Pillow==13.0.0
 Pygments==2.21.0
+# Reads Markdown for the Rendered view (BSD licence, pure Python, no dependencies of its own)
+mistune==3.1.4
 # Optional: lets you drag files onto the window. The app works without it.
 tkinterdnd2==0.7.0

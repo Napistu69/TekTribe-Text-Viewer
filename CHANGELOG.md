@@ -6,6 +6,17 @@ All notable changes to TekTribe Text Viewer. Versions follow [semantic versionin
 First working version. A viewer only: it never writes to the files it opens.
 
 ### Added
+- **Rendered view** for Markdown (`.md`, `.markdown`, `.mdown`): a third button beside Plain and Syntax. Headings in six
+  sizes, bold, italic, strikethrough, inline code, bullet / numbered / tick-box lists with nesting, block quotes,
+  horizontal rules, fenced code in a shaded box (coloured when the language is named), tables as an aligned grid, and
+  links. Everything is drawn with tags in the same read-only text box, using the **mistune** Markdown reader (BSD,
+  pure Python, bundled in the exe; licences in the new `NOTICE` file).
+  Safe by design: links open in the browser only on a click and only for `http://` / `https://`; pictures are never
+  loaded (the description shows as `[image: …]`); raw HTML is shown as grey text, never run; nothing touches the network.
+  It is read-only per tab, and find, zoom, fonts, every colour theme and 4K scaling apply. No line numbers or Go to line
+  on the page. The Rendered button is greyed out for non-Markdown files (set **Language** to Markdown to override).
+  Same size limit as Syntax colours (bigger files open Plain with a **Render it anyway** button). Shortcut `Ctrl+Shift+R`.
+- Settings: **Markdown files open in** (Rendered by default, or Syntax, Plain, or same as other files).
 - Opens any text file **read-only**, in its own **tab**. Several files at once from the Open dialog, drag and drop,
   or the command line (so *Open with* and double-click work). Opening a file that is already open just focuses its
   tab. Close with ✕, middle click or `Ctrl+W`; `Ctrl+Tab` / `Ctrl+Shift+Tab` cycle; `Ctrl+Shift+T` reopens the last

@@ -492,8 +492,8 @@ class HonestyTests(unittest.TestCase):
     def test_windows_build_copies_the_docs_the_tests_need(self):
         with open(os.path.join(ROOT, "build_windows.ps1"), encoding="utf-8") as fh:
             script = fh.read()
-        for name in ("LICENSE", "CHANGELOG.md", "README.md", "build_windows.ps1", "app.py", "text_viewer", "assets",
-                     "tests", "tools"):
+        for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1", "app.py", "text_viewer",
+                     "assets", "tests", "tools"):
             self.assertIn('"' + name + '"', script, name)
         self.assertIn("C:\\TekTribe", script)               # the refusal to build inside protected folders
 
@@ -520,10 +520,24 @@ class HonestyTests(unittest.TestCase):
         self.assertEqual(head[:4], b"\x00\x00\x01\x00")
         self.assertGreaterEqual(int.from_bytes(head[4:6], "little"), 6)
 
+    def test_notice_names_every_bundled_package_and_the_readme_points_to_it(self):
+        with open(os.path.join(ROOT, "NOTICE"), encoding="utf-8") as fh:
+            notice = fh.read()
+        for word in ("mistune", "BSD 3-Clause", "Pygments", "BSD 2-Clause", "tkinterdnd2", "Pillow", "Redistribution and use"):
+            self.assertIn(word, notice)
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        for word in ("mistune", "BSD 3-Clause", "NOTICE", "Rendered view"):
+            self.assertIn(word, readme)
+        with open(os.path.join(ROOT, "tektribe_text_viewer.spec"), encoding="utf-8") as fh:
+            spec = fh.read()
+        self.assertIn('collect_submodules("mistune")', spec)            # plug-ins are loaded by name, so PyInstaller needs the list
+        self.assertIn("NOTICE", spec)
+
     def test_requirements_are_open_source_and_pinned(self):
         with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
             lines = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
-        self.assertEqual(sorted(l.split("==")[0] for l in lines), ["Pillow", "Pygments", "tkinterdnd2"])
+        self.assertEqual(sorted(l.split("==")[0] for l in lines), ["Pillow", "Pygments", "mistune", "tkinterdnd2"])
         self.assertTrue(all("==" in l for l in lines))
 
 

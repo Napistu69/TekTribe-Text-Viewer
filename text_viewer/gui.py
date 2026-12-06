@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from . import APP_NAME, APP_VERSION, URL_GITHUB, URL_OVERSEER, config, scaling, updates
 from . import highlight as H
+from . import render
 from . import theme as T
 from .dialogs import AboutDialog, GoToDialog, SettingsDialog, style_titlebar
 from .docview import BINARY, ERROR, LOADING, READY, DocView, path_key
@@ -80,6 +81,7 @@ class App:
         self.factor = scaling.resolve(root, self.settings.ui_scale)
         scaling.apply_to_tk(root, self.factor)
         self.f_body = self.f_small = self.f_head = self.f_title = self.f_btn = self.f_cta = self.f_text = None
+        self.r_fonts: dict = {}
         self._fonts()
         self._init_vars()
         self._styles()
@@ -126,6 +128,26 @@ class App:
             font = getattr(self, name)
             if font is None:
                 setattr(self, name, tkfont.Font(root=self.root, **spec))
+            else:
+                font.configure(**spec)
+        # Fonts for the Rendered view: body text in the interface font at the same size as the file text (so zoom
+        # moves both), headings in bold at larger sizes, code in the text font.
+        base = max(5, n + 1 + s.text_zoom)
+        rspecs = {
+            "body": dict(family=family, size=base), "b": dict(family=family, size=base, weight="bold"),
+            "i": dict(family=family, size=base, slant="italic"),
+            "bi": dict(family=family, size=base, weight="bold", slant="italic"),
+            "code": dict(family=tfam, size=max(5, base - 1)),
+            "code_b": dict(family=tfam, size=max(5, base - 1), weight="bold"),
+            "tiny": dict(family=family, size=max(2, round(base * 0.4))),
+            "rule": dict(family=family, size=-max(2, px(2))),
+        }
+        for level, mult in zip(range(1, 7), (1.9, 1.55, 1.3, 1.12, 1.0, 0.92)):
+            rspecs[f"h{level}"] = dict(family=family, size=max(6, round(base * mult)), weight="bold")
+        for name, spec in rspecs.items():
+            font = self.r_fonts.get(name)
+            if font is None:
+                self.r_fonts[name] = tkfont.Font(root=self.root, **spec)
             else:
                 font.configure(**spec)
 
@@ -263,8 +285,11 @@ class App:
         seg.pack(side="left")
         self.btn_plain = FlatButton(seg, "Plain", lambda: self.set_view(False), kind="ghost", font=self.f_btn, padx=14, pady=4)
         self.btn_syntax = FlatButton(seg, "Syntax", lambda: self.set_view(True), kind="ghost", font=self.f_btn, padx=14, pady=4)
+        self.btn_rendered = FlatButton(seg, "Rendered", lambda: self.set_view("rendered"), kind="ghost", font=self.f_btn,
+                                       padx=14, pady=4)
         self.btn_plain.pack(side="left")
         self.btn_syntax.pack(side="left", padx=(px(2), 0))
+        self.btn_rendered.pack(side="left", padx=(px(2), 0))
         tk.Label(inner, text="Language", bg=T.VOID_PANEL, fg=T.TEXT_MUTED, font=self.f_small).pack(side="left", padx=(px(16), px(6)))
         self.cb_lang = ttk.Combobox(inner, textvariable=self.lang_var, values=H.language_choices(), state="readonly",
                                     width=22, font=self.f_small)
@@ -370,6 +395,8 @@ class App:
         r.bind("<Control-Shift-T>", lambda e: self.reopen_closed())
         r.bind("<Control-Shift-S>", lambda e: self.toggle_view())
         r.bind("<Control-Shift-s>", lambda e: self.toggle_view())
+        r.bind("<Control-Shift-R>", lambda e: self.toggle_rendered())
+        r.bind("<Control-Shift-r>", lambda e: self.toggle_rendered())
         r.bind("<Control-f>", lambda e: self.open_find())
         r.bind("<F3>", lambda e: self.find_step(True))
         r.bind("<Shift-F3>", lambda e: self.find_step(False))
@@ -478,6 +505,7 @@ class App:
         self.docs.append(doc)
         self.register_drop(doc)
         self.register_drop(doc.text)
+        self.register_drop(doc.rtext)
         self._add_tab(doc)
         if load:
             doc.load()
@@ -576,8 +604,10 @@ class App:
         if getattr(doc, "deferred", False):
             doc.deferred = False
             doc.load()
+        doc.update_idletasks()
+        doc._place_hsb()                      # settle the sideways scrollbar now, not 16 ms from now
         doc.schedule_gutter(immediate=True)
-        doc.text.focus_set()
+        doc.shown.focus_set()
         self.save_session()
         self._reveal_tab(doc)
         self.refresh_all()
@@ -679,14 +709,58 @@ class App:
         self._paint_empty_recent()
 
     # ------------------------------------------------------------------ view actions
-    def set_view(self, syntax: bool):
-        if self.active:
-            self.active.set_syntax(syntax)
-            self.refresh_all()
+    def set_view(self, view):
+        """Switch the active tab: True / "syntax" = colours, False / "plain" = plain, "rendered" = formatted Markdown."""
+        d = self.active
+        if not d:
+            return
+        if view == "rendered":
+            if d.state in (BINARY, ERROR):
+                return
+            if not d.can_render():
+                self.flash("Rendered view is for Markdown files (.md, .markdown, .mdown). "
+                           "For another file, set Language to Markdown first.", 6000)
+                return
+            if not d.set_rendered():
+                return
+        else:
+            d.set_syntax(view is True or view == "syntax")
+        if self.find_visible:
+            self._find_typed()
+        self.refresh_all()
+        if d.state == READY:
+            d.shown.focus_set()
 
     def toggle_view(self):
+        """Ctrl+Shift+S: between Plain and Syntax (from Rendered it goes to Syntax)."""
         if self.active:
-            self.set_view(not self.active.syntax_on)
+            self.set_view(True if self.active.rendered else not self.active.syntax_on)
+
+    def toggle_rendered(self):
+        """Ctrl+Shift+R: into Rendered, and back to Syntax or Plain, whichever the tab had before."""
+        d = self.active
+        if not d:
+            return
+        if d.rendered:
+            self.set_view("syntax" if d.syntax_on else "plain")
+        else:
+            self.set_view("rendered")
+
+    def open_link(self, url: str):
+        """Open a link from the Rendered view in the browser. Only http and https; only ever called from a click."""
+        if not render.safe_url(url):
+            return
+        try:
+            webbrowser.open(url)
+            self.flash("Opened in your browser.")
+        except Exception:
+            self.flash("Couldn't open the browser.", 5000)
+
+    def on_view_ready(self, doc: DocView):
+        """A Rendered page just finished building: redo the search so it covers the whole page."""
+        if doc is self.active and self.find_visible:
+            self._find_typed()
+        self._paint_status()
 
     def toggle_wrap(self, flip: bool = False):
         if flip:
@@ -761,7 +835,7 @@ class App:
         for d in self.docs:
             d.clear_find()
         if self.active:
-            self.active.text.focus_set()
+            self.active.shown.focus_set()
 
     def _find_typed(self):
         if self._find_job:
@@ -814,12 +888,15 @@ class App:
         d = self.active
         if not d or d.state != READY:
             return None
+        if d.is_rendered():
+            self.flash("Go to line works in Plain and Syntax view.", 5000)
+            return None
         return GoToDialog(self, d.total_lines(), d.cursor_pos()[0])
 
     def goto_line(self, n: int):
         if self.active and self.active.state == READY:
             self.active.goto_line(n)
-            self.active.text.focus_set()
+            self.active.shown.focus_set()
 
     # ------------------------------------------------------------------ keeping the bars in step with the active tab
     def on_doc_changed(self, doc: DocView, light: bool = False):
@@ -847,10 +924,17 @@ class App:
         if d is None:
             self.btn_plain.set_kind("ghost")
             self.btn_syntax.set_kind("ghost")
+            self.btn_rendered.set_kind("ghost")
             self.lang_var.set("")
             return
-        self.btn_plain.set_kind("ghost" if d.syntax_on else "primary")
-        self.btn_syntax.set_kind("primary" if d.syntax_on else "ghost")
+        view = d.view_name()
+        self.btn_plain.set_kind("primary" if view == "plain" else "ghost")
+        self.btn_syntax.set_kind("primary" if view == "syntax" else "ghost")
+        self.btn_rendered.set_kind("primary" if view == "rendered" else "ghost")
+        grey = d.can_render() or view == "rendered"                  # greyed out (still clickable, it explains why)
+        self.btn_rendered.config(fg=self.btn_rendered._fg if grey else T.DISABLED_FG)
+        for chk in (self.chk_wrap, self.chk_lines):
+            chk.state(["disabled"] if view == "rendered" else ["!disabled"])
         shown = f"Auto: {d.detected}" if d.language == H.AUTO else d.language
         self.lang_var.set(shown)
         self.wrap_var.set(d.wrap)
@@ -871,7 +955,7 @@ class App:
         self.st_left.config(text=left)
         if d.state == READY:
             line, col = d.cursor_pos()
-            labs["pos"].config(text=f"Ln {line:,}, Col {col:,}")
+            labs["pos"].config(text="" if d.is_rendered() else f"Ln {line:,}, Col {col:,}")
             labs["lines"].config(text=f"{st['lines']:,} lines")
         else:
             labs["pos"].config(text="")
@@ -881,7 +965,7 @@ class App:
         nl = st["newline"]
         labs["newline"].config(text={"none": "", "": ""}.get(nl, nl))
         labs["language"].config(text=st["language"])
-        view = "Syntax view" if d.syntax_on else "Plain view"
+        view = {"rendered": "Rendered view", "syntax": "Syntax view", "plain": "Plain view"}[d.view_name()]
         labs["view"].config(text=st["progress"] or (view if d.state == READY else {LOADING: "Loading…", ERROR: "Can't open", BINARY: "Not text"}.get(d.state, "")),
                             fg=T.AMBER if st["progress"] else T.TEXT)
 
@@ -1092,6 +1176,7 @@ class App:
                 self.active.schedule_gutter()
             if all(d.state != LOADING or getattr(d, "deferred", False) for d in self.docs) and \
                     all(d.highlight_idle() or getattr(d, "deferred", False) for d in self.docs) and \
+                    all(d.render_idle() or getattr(d, "deferred", False) for d in self.docs) and \
                     (self.active is None or self.active.gutter_ready()):
                 self.root.update()
                 return True
