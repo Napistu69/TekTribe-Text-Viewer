@@ -368,7 +368,9 @@ class App:
             lab = tk.Label(self.st_right, text="", bg=T.VOID, fg=T.TEXT, font=self.f_small)
             lab.pack(side="left", padx=(px(14), 0))
             self.st_labels[key] = lab
-        self.st_left.bind("<Configure>", lambda e: self._paint_status())
+        self._st_left_width = 0
+        self._painting_status = False
+        self.st_left.bind("<Configure>", self._on_status_resize)
 
     def _build_empty(self):
         e = self.empty
@@ -954,35 +956,57 @@ class App:
         self.lang_var.set(shown)
         self.wrap_var.set(d.wrap)
 
+    def _on_status_resize(self, event):
+        """Remember the bar width from the event. Do not ask Tk to measure the window: after a large
+        file is packed, winfo_width() can force a full layout and hitch the window."""
+        if event.width == getattr(self, "_st_left_width", 0):
+            return
+        self._st_left_width = event.width
+        self._paint_status()
+
     def _paint_status(self):
         if not hasattr(self, "st_left") or not self.st_left.winfo_exists():
             return
+        if getattr(self, "_painting_status", False):
+            return
+        self._painting_status = True
+        try:
+            self._paint_status_body()
+        finally:
+            self._painting_status = False
+
+    def _paint_status_body(self):
         d = self.active
         labs = self.st_labels
         if d is None:
-            self.st_left.config(text=self.status_msg or "Ready")
+            self._set_label(self.st_left, self.status_msg or "Ready")
             for lab in labs.values():
-                lab.config(text="")
+                self._set_label(lab, "")
             return
         st = d.status()
-        width_chars = max(20, self.st_left.winfo_width() // max(1, self.f_small.measure("0")))
+        width_chars = max(20, getattr(self, "_st_left_width", 0) // max(1, self.f_small.measure("0")))
         left = self.status_msg or middle_ellipsis(st["path"], width_chars)
-        self.st_left.config(text=left)
+        self._set_label(self.st_left, left)
         if d.state == READY:
             line, col = d.cursor_pos()
-            labs["pos"].config(text="" if d.is_rendered() else f"Ln {line:,}, Col {col:,}")
-            labs["lines"].config(text=f"{st['lines']:,} lines")
+            self._set_label(labs["pos"], "" if d.is_rendered() else f"Ln {line:,}, Col {col:,}")
+            self._set_label(labs["lines"], f"{st['lines']:,} lines")
         else:
-            labs["pos"].config(text="")
-            labs["lines"].config(text="")
-        labs["size"].config(text=human_size(st["size"]) if st["size"] else "")
-        labs["encoding"].config(text=st["encoding"])
+            self._set_label(labs["pos"], "")
+            self._set_label(labs["lines"], "")
+        self._set_label(labs["size"], human_size(st["size"]) if st["size"] else "")
+        self._set_label(labs["encoding"], st["encoding"])
         nl = st["newline"]
-        labs["newline"].config(text={"none": "", "": ""}.get(nl, nl))
-        labs["language"].config(text=st["language"])
+        self._set_label(labs["newline"], {"none": "", "": ""}.get(nl, nl))
+        self._set_label(labs["language"], st["language"])
         view = {"rendered": "Rendered view", "syntax": "Syntax view", "plain": "Plain view"}[d.view_name()]
-        labs["view"].config(text=st["progress"] or (view if d.state == READY else {LOADING: "Loading…", ERROR: "Can't open", BINARY: "Not text"}.get(d.state, "")),
-                            fg=T.AMBER if st["progress"] else T.TEXT)
+        self._set_label(labs["view"], st["progress"] or (view if d.state == READY else {LOADING: "Loading…", ERROR: "Can't open", BINARY: "Not text"}.get(d.state, "")),
+                        fg=T.AMBER if st["progress"] else T.TEXT)
+
+    def _set_label(self, lab, text, **kw):
+        """Update a status label only when the text (or a colour) actually changes, so we do not retrigger layout."""
+        if kw or lab.cget("text") != text:
+            lab.config(text=text, **kw)
 
     def flash(self, text: str, ms: int = 3500):
         self.status_msg = text

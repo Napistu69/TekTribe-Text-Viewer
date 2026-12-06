@@ -399,6 +399,13 @@ class DocView(tk.Frame):
             self._release_source()
         if self.rendered:
             self._start_render()
+        # Status, tabs and "file is ready" (session remember) get their own turn. After a large
+        # insert they were costing ~0.5s on Windows, on top of the insert itself.
+        self._later("insert", 0, self._announce_ready)   # after_idle: next event, still this update() for wait_idle
+
+    def _announce_ready(self):
+        if self.closed or self.state != READY:
+            return
         self._notify()
         self.app.on_doc_ready(self)
 
@@ -652,7 +659,6 @@ class DocView(tk.Frame):
         threading.Thread(target=work, daemon=True).start()
         self.progress = "Rendering…"
         self._later("render", 10, lambda: self._poll_render(job, gen))
-        self._notify(light=True)
 
     def _poll_render(self, job, gen):
         if self.closed or gen != self._r_gen:
@@ -1244,7 +1250,7 @@ class DocView(tk.Frame):
         if self.closed:
             return
         try:
-            self._afters[name] = self.after(ms, fn)
+            self._afters[name] = self.after_idle(fn) if ms <= 0 else self.after(ms, fn)
         except tk.TclError:
             pass
 

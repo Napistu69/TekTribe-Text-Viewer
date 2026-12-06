@@ -45,7 +45,8 @@ First working version. A viewer only: it never writes to the files it opens.
   (it never edits releases).
 
 ### Fixed
-- Opening a large file no longer freezes the window on the last step of loading. The last chunk of text, the
-  "file is ready" work, and writing the last-session file now happen as separate short turns (the window still
-  writes the session file immediately when you close, so nothing is lost).
+- Opening a large file no longer freezes the window on the last step of loading. The last chunk of text, painting
+  the status bar and tabs, and writing the last-session file now happen as separate short turns (the window still
+  writes the session file immediately when you close, so nothing is lost). The status bar no longer asks Tk to
+  re-measure the whole window after a large file is packed, which was a long hitch on Windows.
 
