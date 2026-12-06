@@ -124,7 +124,7 @@ class DocView(tk.Frame):
         self._relayout()
         self._paint_banner()
         self._paint_panel()
-        self.schedule_gutter()
+        self.schedule_gutter(immediate=True)
 
     def _apply_syntax_tags(self):
         cols = H.syntax_colours(T.active(), T.VOID_PANEL)
@@ -336,7 +336,7 @@ class DocView(tk.Frame):
                         "anyway (this can take a while).", buttons=[("Colour it anyway", lambda: self.set_syntax(True))],
                         key="big")
         self._apply_syntax_tags()
-        self.schedule_gutter()
+        self.schedule_gutter(immediate=True)
         if self.syntax_on:
             self._start_highlight()
         else:
@@ -493,13 +493,13 @@ class DocView(tk.Frame):
         self.wrap = bool(on)
         self.text.configure(wrap="word" if on else "none")
         self._relayout()
-        self.schedule_gutter()
+        self.schedule_gutter(immediate=True)
         self._notify()
 
     def on_options_changed(self):
         """Settings changed line numbers or fonts."""
         self._relayout()
-        self.schedule_gutter()
+        self.schedule_gutter(immediate=True)
 
     # ------------------------------------------------------------------ line numbers
     def total_lines(self) -> int:
@@ -508,23 +508,106 @@ class DocView(tk.Frame):
         except (tk.TclError, ValueError):
             return 1
 
-    def schedule_gutter(self):
+    def _gutter_numbers(self) -> list:
+        return [self.gutter.itemcget(i, "text") for i in self.gutter.find_all() if self.gutter.type(i) == "text"]
+
+    def _visible_line_starts(self):
+        """Logical line numbers whose start is on screen, or None if the text area is not laid out yet."""
+        try:
+            height = self.text.winfo_height()
+            if height < 2:
+                return None
+            if self.text.dlineinfo(self.text.index("@0,0")) is None:
+                return None
+        except tk.TclError:
+            return None
+        nums, idx, last_bottom, last_h = [], self.text.index("@0,0"), 0, 0
+        for _ in range(400):
+            info = self.text.dlineinfo(idx)
+            if info is None:
+                break
+            y, h = info[1], info[3]
+            if y >= height:
+                break
+            last_bottom, last_h = y + h, h
+            if idx.endswith(".0"):
+                nums.append(idx.split(".")[0])
+            nxt = self.text.index(f"{idx} +1display lines")
+            if nxt == idx:
+                break
+            idx = self.text.index(f"{nxt} display linestart")
+        last_num = int(nums[-1]) if nums else 0
+        # A short first pass can report only the first few lines while the rest have not been
+        # laid out. Treat that as not ready so wait_idle (and screenshots) do not cut off early.
+        # Leave a one-line slack: a few leftover pixels at the bottom of the pane are normal
+        # (the next line may start just past the fold).
+        if last_num < self.total_lines() and last_bottom + max(last_h, 1) < height:
+            return None
+        return nums
+
+    def gutter_ready(self) -> bool:
+        """True when the line-number gutter is up to date, or does not need to be (hidden / not ready to show)."""
+        if self.closed or not self.app.settings.line_numbers or self.state != READY:
+            return True
+        if not self.gutter.winfo_manager():
+            return True
+        expected = self._visible_line_starts()
+        if expected is None:
+            return False
+        return self._gutter_numbers() == expected
+
+    def schedule_gutter(self, immediate: bool = False):
         # Do not queue another draw while a draw is already running: changing the gutter width
         # fires the text widget's <Configure>, which would otherwise reschedule forever.
-        if self._gutter_job is None and not self.closed and not getattr(self, "_drawing_gutter", False):
+        if self.closed or not self.app.settings.line_numbers or getattr(self, "_drawing_gutter", False):
+            return
+        if immediate:
+            self._cancel_gutter_job()
+            try:
+                self.update_idletasks()
+            except tk.TclError:
+                return
+            if self._draw_gutter_if_ready():
+                return
+        if self._gutter_job is None:
             # after() not after_idle: tests (and our own wait) call update(), which would
             # immediately rerun an idle handler in a tight loop if anything retriggers a draw.
             self._gutter_job = self.after(16, self._draw_gutter)
+
+    def _cancel_gutter_job(self):
+        job = self._gutter_job
+        self._gutter_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
 
     def _draw_gutter(self):
         self._gutter_job = None
         if self.closed or not self.app.settings.line_numbers:
             return
+        if not self._draw_gutter_if_ready():
+            # The text area cannot report line positions yet. Try again shortly; do not leave it blank.
+            if self._gutter_job is None and not self.closed:
+                self._gutter_job = self.after(16, self._draw_gutter)
+
+    def _draw_gutter_if_ready(self) -> bool:
+        """Draw numbers for the visible lines. False if the text area cannot report positions yet."""
+        try:
+            if not self.gutter.winfo_manager():
+                return False
+        except tk.TclError:
+            return False
+        if self._visible_line_starts() is None:
+            return False
         self._drawing_gutter = True
         try:
             self._draw_gutter_body()
         finally:
             self._drawing_gutter = False
+        expected = self._visible_line_starts()
+        return expected is not None and self._gutter_numbers() == expected
 
     def _draw_gutter_body(self):
         g = self.gutter
@@ -602,7 +685,7 @@ class DocView(tk.Frame):
         self.text.tag_add("goto", f"{n}.0", f"{n}.0 lineend +1c")
         self._cancel("goto")
         self._later("goto", 1400, lambda: self.text.tag_remove("goto", "1.0", "end"))
-        self.schedule_gutter()
+        self.schedule_gutter(immediate=True)
         self._notify()
         return n
 
@@ -740,7 +823,7 @@ class DocView(tk.Frame):
         self.text.mark_set("insert", f"{ln}.{c}")
         self.text.see(f"{ln}.{c}")
         self._find_pos = f"{ln}.{c}"
-        self.schedule_gutter()
+        self.schedule_gutter(immediate=True)
         return True, wrapped
 
     def match_rank(self) -> int:
@@ -797,11 +880,7 @@ class DocView(tk.Frame):
         self.closed = True
         for name in list(self._afters):
             self._cancel(name)
-        if self._gutter_job:
-            try:
-                self.after_cancel(self._gutter_job)
-            except tk.TclError:
-                pass
+        self._cancel_gutter_job()
         self._job = None
         self._hl_gen = None
         self._src = None

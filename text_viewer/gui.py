@@ -576,7 +576,7 @@ class App:
         if getattr(doc, "deferred", False):
             doc.deferred = False
             doc.load()
-        doc.schedule_gutter()
+        doc.schedule_gutter(immediate=True)
         doc.text.focus_set()
         self.save_session()
         self._reveal_tab(doc)
@@ -1088,8 +1088,11 @@ class App:
         end = time.time() + timeout
         while time.time() < end:
             self.root.update()
+            if self.active is not None and not self.active.gutter_ready():
+                self.active.schedule_gutter()
             if all(d.state != LOADING or getattr(d, "deferred", False) for d in self.docs) and \
-                    all(d.highlight_idle() or getattr(d, "deferred", False) for d in self.docs):
+                    all(d.highlight_idle() or getattr(d, "deferred", False) for d in self.docs) and \
+                    (self.active is None or self.active.gutter_ready()):
                 self.root.update()
                 return True
             time.sleep(0.005)

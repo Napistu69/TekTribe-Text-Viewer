@@ -1149,6 +1149,96 @@ class DropAndSettingsTests(GuiCase):
         self.assertIn("9.9.9", app.update_lbl.cget("text"))
 
 
+
+class GutterTests(GuiCase):
+    """The line-number gutter must actually contain numbers, not just be ticked in Settings."""
+
+    def numbers(self, doc):
+        return [doc.gutter.itemcget(i, "text") for i in doc.gutter.find_all() if doc.gutter.type(i) == "text"]
+
+    def visible_numbers(self, doc):
+        """Line numbers that should appear, from the same walk the gutter itself uses."""
+        nums, height, idx = [], doc.text.winfo_height(), doc.text.index("@0,0")
+        for _ in range(400):
+            info = doc.text.dlineinfo(idx)
+            if info is None:
+                break
+            y, h = info[1], info[3]
+            if y >= height:
+                break
+            if idx.endswith(".0"):
+                nums.append(idx.split(".")[0])
+            nxt = doc.text.index(f"{idx} +1display lines")
+            if nxt == idx:
+                break
+            idx = doc.text.index(f"{nxt} display linestart")
+        return nums
+
+    def assert_gutter(self, doc):
+        self.assertTrue(doc.gutter.winfo_ismapped())
+        self.assertTrue(doc.gutter_ready())
+        got, exp = self.numbers(doc), self.visible_numbers(doc)
+        self.assertTrue(got, "line numbers are on, but the gutter is empty")
+        self.assertEqual(got, exp)
+
+    def test_gutter_has_numbers_after_open_tab_switch_scroll_zoom_and_wrap(self):
+        # Many lines so scrolling actually moves the view. Timing matches the screenshot path:
+        # wait_idle + one update, no extra 100 ms pump.
+        path = os.path.join(self.tmp, "lines.txt")
+        with open(path, "w") as fh:
+            fh.write("".join(f"line {i}\n" for i in range(1, 201)))
+        app = self.make([path, "garden.py", "notes.md"])
+        self.root.update()
+        self.assert_gutter(app.active)                 # last opened tab
+
+        app.select(app.docs[0])                        # tab switch (this is how the empty-gutter shots were taken)
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(app.docs[0])
+        self.assertEqual(self.numbers(app.docs[0])[0], "1")
+
+        app.select(app.docs[2])
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(app.docs[2])
+
+        d = app.docs[0]
+        app.select(d)
+        app.wait_idle(10)
+        d.text.yview_moveto(1.0)
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(d)
+        self.assertEqual(self.numbers(d)[-1], str(d.total_lines()))
+
+        d.text.yview_moveto(0.4)
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(d)
+        self.assertNotEqual(self.numbers(d)[0], "1")   # we have scrolled away from the top
+
+        size = int(app.f_text.cget("size"))
+        app.zoom(3)
+        app.wait_idle(10)
+        self.root.update()
+        self.assertGreater(int(app.f_text.cget("size")), size)
+        self.assert_gutter(d)
+        app.zoom_reset()
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(d)
+
+        app.wrap_var.set(True)
+        app.toggle_wrap()
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(d)
+        app.wrap_var.set(False)
+        app.toggle_wrap()
+        app.wait_idle(10)
+        self.root.update()
+        self.assert_gutter(d)
+
 class ScalingTests(GuiCase):
     def test_window_fits_work_area_at_every_scale_with_tabs_open(self):
         for pct in (100, 150, 200):
