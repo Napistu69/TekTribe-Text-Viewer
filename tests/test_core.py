@@ -493,7 +493,7 @@ class HonestyTests(unittest.TestCase):
         with open(os.path.join(ROOT, "build_windows.ps1"), encoding="utf-8") as fh:
             script = fh.read()
         for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1", "app.py", "text_viewer",
-                     "assets", "tests", "tools"):
+                     "assets", "tests", "tools", ".github"):
             self.assertIn('"' + name + '"', script, name)
         self.assertIn("C:\\TekTribe", script)               # the refusal to build inside protected folders
 

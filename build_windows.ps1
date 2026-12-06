@@ -40,7 +40,7 @@ if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }   # only our own copy
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 foreach ($item in @("app.py", "text_viewer", "assets", "tests", "tools", "tektribe_text_viewer.spec",
                     "requirements.txt", "requirements-build.txt",
-                    "LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1")) {
+                    "LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1", ".github")) {
   Copy-Item -Recurse -Force (Join-Path $Src $item) $Work
 }
 

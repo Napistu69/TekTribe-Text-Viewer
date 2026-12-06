@@ -58,6 +58,23 @@ def human_size(n: int) -> str:
     return f"{n / (1024 * MB):.2f} GB"
 
 
+_DROP_ITEM = re.compile(r"\{([^}]*)\}|(\S+)")
+
+
+def split_drop(data: str) -> list[str]:
+    """Split a drag-and-drop payload into paths.
+
+    Names with spaces arrive wrapped in {braces}. Tcl's own list splitter would also treat every backslash as an
+    escape, which wrecks Windows paths like C:\\Users\\Nefs\\notes.txt, so the payload is read by hand instead.
+    """
+    data = data.strip()
+    if not data:
+        return []
+    if os.path.exists(data):                       # one path, spaces and all, arrived without braces
+        return [data]
+    return [a or b for a, b in _DROP_ITEM.findall(data)]
+
+
 class App:
     def __init__(self, root: tk.Tk, settings: Settings | None = None, open_paths=(), restore: bool = True):
         self.root = root
@@ -437,10 +454,7 @@ class App:
             pass
 
     def on_drop(self, data: str):
-        try:
-            paths = list(self.root.tk.splitlist(data))
-        except tk.TclError:
-            paths = [data]
+        paths = split_drop(data)
         files = [p for p in paths if os.path.isfile(p)]
         folders = [p for p in paths if os.path.isdir(p)]
         if files:

@@ -1041,6 +1041,15 @@ class DropAndSettingsTests(GuiCase):
         self.assertTrue(app.wait_idle(10))
         self.assertEqual([d.title() for d in app.docs], ["with space.txt", "garden.py"])
 
+    def test_drop_payloads_keep_windows_backslashes(self):
+        """Tcl's list splitter eats backslashes; a Windows path must come through untouched."""
+        from text_viewer.gui import split_drop
+        self.assertEqual(
+            split_drop(r"{C:\Users\Nefs\new folder\notes.txt} C:\Users\Nefs\a.py D:\x\nine.log"),
+            [r"C:\Users\Nefs\new folder\notes.txt", r"C:\Users\Nefs\a.py", r"D:\x\nine.log"])
+        self.assertEqual(split_drop("/tmp/a b/c.txt /tmp/d.txt"), ["/tmp/a", "b/c.txt", "/tmp/d.txt"])
+        self.assertEqual(split_drop(""), [])
+
     def test_dropping_only_a_folder_says_so(self):
         app = self.make()
         app.on_drop(self.tmp)
