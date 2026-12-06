@@ -498,13 +498,28 @@ class HonestyTests(unittest.TestCase):
         self.assertIn("C:\\TekTribe", script)               # the refusal to build inside protected folders
 
     def test_release_workflow_never_replaces_release_files_or_notes(self):
+        """A tag must only build and test. Uploading or rewriting a GitHub release (and its notes)
+        from Actions was the Oracle Viewer lesson: the PC-tested exe and the handwritten notes
+        must not be overwritten."""
+        forbidden = (
+            "action-gh-release",
+            "upload-release-asset",
+            "softprops/action-gh-release",
+            "ncipollo/release-action",
+            "gh release",
+            "contents: write",
+            "clobber",
+        )
         wf = os.path.join(ROOT, ".github", "workflows")
         for name in os.listdir(wf):
             with open(os.path.join(wf, name), encoding="utf-8") as fh:
-                text = fh.read()
-            self.assertNotIn("action-gh-release", text, name)
-            self.assertNotIn("gh release", text, name)
-            self.assertNotIn("contents: write", text, name)
+                raw = fh.read()
+            # Comment-only lines may name the forbidden tools as "do not use these".
+            text = "\n".join(ln for ln in raw.splitlines() if not ln.lstrip().startswith("#"))
+            low = text.lower()
+            for needle in forbidden:
+                self.assertNotIn(needle.lower(), low, f"{name} mentions {needle}")
+            self.assertIn("contents: read", raw.lower(), name)
 
     def test_diagnose_proves_the_markdown_renderer_is_present(self):
         """The packaged exe is checked with --diagnose; it must show the Markdown parser really ran."""

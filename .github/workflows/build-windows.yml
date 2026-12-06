@@ -1,7 +1,9 @@
 name: Windows build and tests
 
-# Builds and tests only. It never creates or edits a GitHub release, its files or its notes:
-# releases are published by hand after the exe has been checked on a real PC.
+# Builds and tests only. Tag pushes never create, attach files to, or edit a GitHub
+# release (token stays read-only). The tested exe and handwritten notes are published
+# by hand after the exe has been checked on a real PC. A Windows artifact is kept on
+# the workflow run page only, never attached to the release.
 on:
   push:
     branches: [main]
