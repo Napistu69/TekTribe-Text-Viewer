@@ -202,6 +202,17 @@ class SyntaxEditingTests(EditCase):
         self.assertIn("def", tagged(d.text, "syn_kw"))
         self.assertIn("1", tagged(d.text, "syn_num"))
 
+    def test_a_heading_typed_on_the_last_line_in_syntax_gets_coloured(self):
+        path = self.put("last.md", b"# Seed\n\nsome text\n")
+        app, d = self.edit_app([path], default_view="syntax", markdown_view="syntax")
+        self.assertEqual(d.view_name(), "syntax")
+        d.text.mark_set("insert", "end-1c")
+        self.type_text(d, "\n")
+        d.text.insert("insert", "## Typed")                             # the key helper has no "#" key
+        self.pump(docview.PREVIEW_MS + 150)
+        self.assertTrue(app.wait_idle(10))
+        self.assertIn("## Typed", tagged(d.text, "syn_head"))
+
     def test_edited_code_loses_its_old_colours(self):
         app, d, _ = self.syn_app(b"import os\nx = 1\n")
         self.assertIn("import", tagged(d.text, "syn_kw"))

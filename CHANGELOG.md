@@ -36,6 +36,8 @@ The viewer becomes a light, Notepad-style editor. A file still only changes when
 - The rare test crash "Tcl_AsyncDelete: async handler deleted by the wrong thread": helper threads that read files or
   check for updates now pause Python's clean-up, and each test frees its windows on the main thread.
 - A late repaint of the unsaved mark for a tab that had just gone no longer raises "invalid command name".
+- The last line of a file is now coloured even when it has no line break at the end (for example a Markdown
+  heading you just typed at the bottom). Found while testing on Windows; present since 0.1.0.
 
 ## [0.1.0] - 2026-12-05
 First working version. A viewer only: it never writes to the files it opens.

@@ -283,6 +283,15 @@ class ColouringTests(unittest.TestCase):
         got = self.ranges("# Title\n\nsome **bold** words\n", "Markdown")
         self.assertTrue(any(tag == "head" for tag, _ in got))
 
+    def test_the_last_line_is_coloured_even_without_a_final_line_break(self):
+        # Lexers expect each line to end in "\n". The last line of a file (where you usually type) often has none.
+        text = "# Title\n\n## Typed last"
+        got = self.ranges(text, "Markdown")
+        self.assertIn(("head", "## Typed last"), got)
+        for tag, s, e in highlight.iter_tag_ranges(text, highlight.lexer_for_language("Markdown")):
+            self.assertLessEqual(e, len(text))
+        self.assertIn(("com", "# note"), self.ranges("x = 1  # note", "Python"))
+
     def test_log_lines(self):
         got = self.ranges("2026-03-01 08:00:01 ERROR [db] failed from 10.0.0.7\n", "Log")
         self.assertIn(("date", "2026-03-01 08:00:01"), got)

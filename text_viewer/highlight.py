@@ -295,13 +295,20 @@ class LineIndex:
 
 
 def iter_tag_ranges(text: str, lexer) -> Iterator[tuple[str, int, int]]:
-    """Yield (tag, start offset, end offset) for every coloured piece of `text`. Lazy, so it can be sliced."""
+    """Yield (tag, start offset, end offset) for every coloured piece of `text`. Lazy, so it can be sliced.
+
+    Lexers match whole lines ending in "\n", so the last line (often with no line break, and where you usually
+    type) is lexed with one added and every range is clipped back to the real text."""
     if lexer is None or not text:
         return
+    n = len(text)
+    feed = text if text.endswith("\n") else text + "\n"
     pending_tag, pending_start, pending_end = "", 0, 0
-    for start, ttype, value in lexer.get_tokens_unprocessed(text):
+    for start, ttype, value in lexer.get_tokens_unprocessed(feed):
+        if start >= n:
+            break
         tag = tag_for(ttype)
-        end = start + len(value)
+        end = min(start + len(value), n)
         if tag and pending_tag == tag and pending_end == start:
             pending_end = end
             continue
