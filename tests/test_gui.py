@@ -5,6 +5,7 @@ file, never the user's own. Message boxes and file pickers are replaced so nothi
 """
 from __future__ import annotations
 
+import gc
 import os
 import shutil
 import stat
@@ -38,7 +39,7 @@ def _display_ok() -> bool:
 HAVE_DISPLAY = _display_ok()
 
 import fixtures  # noqa: E402
-from text_viewer import highlight, reader, scaling, updates  # noqa: E402
+from text_viewer import APP_VERSION, highlight, reader, scaling, updates  # noqa: E402
 from text_viewer import theme as T  # noqa: E402
 from text_viewer.settings import Settings  # noqa: E402
 
@@ -95,6 +96,13 @@ class GuiCase(unittest.TestCase):
             p = mock.patch(f"tkinter.messagebox.{name}", side_effect=lambda *a, **k: self.msgs.append((a, k)))
             p.start()
             self.addCleanup(p.stop)
+        # Save As, "Save changes?" and yes/no questions must never block a test: by default they answer
+        # Cancel / No. Tests that need an answer set app.ask_save_as / ask_unsaved / confirm themselves.
+        for name, value in (("_ask_save_as_native", ""), ("_ask_unsaved_native", "cancel"), ("_confirm_native", False)):
+            p = mock.patch.object(App, name, lambda *a, _v=value, **k: _v) if HAVE_DISPLAY else None
+            if p is not None:
+                p.start()
+                self.addCleanup(p.stop)
         self.root = tk.Tk()
         self.addCleanup(self._close)
 
@@ -110,6 +118,10 @@ class GuiCase(unittest.TestCase):
             pass
         self.env.stop()
         scaling.set_factor(1.0)
+        # Free this test's Tk objects here, on the main thread. Left for later, a collection could run on a file
+        # reader thread of the next test and abort the run ("Tcl_AsyncDelete: async handler deleted by the wrong
+        # thread").
+        gc.collect()
 
     def pump(self, ms=250):
         end = time.time() + ms / 1000
@@ -366,10 +378,11 @@ class ViewTests(GuiCase):
         self.assertEqual(app.btn_plain.kind, "ghost")
 
     def test_keyboard_shortcut_toggles_the_view(self):
+        # 0.2.0: Ctrl+Shift+S is Save As (as in Notepad), so the Plain / Syntax switch moved to Ctrl+Shift+H.
         app = self.make(["garden.py"])
-        self.key(app, "<Control-Shift-S>")
+        self.key(app, "<Control-Shift-H>")
         self.assertFalse(app.active.syntax_on)
-        self.key(app, "<Control-Shift-S>")
+        self.key(app, "<Control-Shift-H>")
         self.assertTrue(app.active.syntax_on)
 
     def test_the_view_is_per_tab(self):
@@ -1129,13 +1142,13 @@ class DropAndSettingsTests(GuiCase):
         app = self.make()
         about = app.open_about()
         shown = " ".join(texts(about.win))
-        self.assertIn("0.1.0", shown)
+        self.assertIn(APP_VERSION, shown)
         self.assertIn("MIT", shown)
         self.assertIn("Napistu69/TekTribe-Text-Viewer", shown)
         self.assertIn("overseer.ae", shown)
-        self.assertIn("never changed", shown)
+        self.assertIn("only changes when you press Save", shown)
         about.copy()
-        self.assertIn("TekTribe Text Viewer 0.1.0", self.root.clipboard_get())
+        self.assertIn(f"TekTribe Text Viewer {APP_VERSION}", self.root.clipboard_get())
 
     def test_update_check_is_off_by_default_and_never_runs_unasked(self):
         with mock.patch.object(updates, "check_latest") as fake:
@@ -1447,9 +1460,9 @@ class RenderedViewTests(GuiCase):
         self.key(app, "<Control-Shift-R>")
         self.assertEqual(d.view_name(), "syntax")
 
-    def test_ctrl_shift_s_from_rendered_goes_to_syntax(self):
+    def test_ctrl_shift_h_from_rendered_goes_to_syntax(self):
         app, d = self.md()
-        self.key(app, "<Control-Shift-S>")
+        self.key(app, "<Control-Shift-H>")
         self.assertEqual(d.view_name(), "syntax")
 
     def test_scroll_position_roughly_follows_between_views(self):

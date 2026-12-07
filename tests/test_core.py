@@ -57,10 +57,11 @@ class ReadOnlyTests(FilesCase):
             os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
 
     def test_only_read_modes_are_used_for_viewed_files(self):
-        """No module opens anything for writing except config.py (its own settings file)."""
+        """No module opens anything for writing except config.py (its own settings file) and writer.py (Save).
+        Since 0.2.0 the app can save, and every write to your files goes through that one small module."""
         write_mode = re.compile(r"""\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?["'][^"']*[wax+][^"']*["']""")
         for name in sorted(os.listdir(os.path.join(ROOT, "text_viewer"))):
-            if not name.endswith(".py") or name == "config.py":
+            if not name.endswith(".py") or name in ("config.py", "writer.py"):
                 continue
             with open(os.path.join(ROOT, "text_viewer", name), encoding="utf-8") as fh:
                 code = fh.read()

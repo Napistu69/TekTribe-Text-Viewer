@@ -10,13 +10,14 @@ import tkinter.font as tkfont
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, APP_VERSION, URL_GITHUB, URL_OVERSEER, config, scaling, updates
+from . import APP_NAME, APP_VERSION, URL_GITHUB, URL_OVERSEER, config, scaling, updates, writer
+from . import gcguard
 from . import highlight as H
 from . import render
 from . import theme as T
-from .dialogs import AboutDialog, GoToDialog, SettingsDialog, style_titlebar
+from .dialogs import AboutDialog, GoToDialog, SaveChangesDialog, SettingsDialog, style_titlebar
 from .docview import BINARY, ERROR, LOADING, READY, DocView, path_key
-from .reader import MB
+from .reader import MB, UTF8
 from .scaling import hair, px
 from .settings import RECENT_MAX, ZOOM_MAX, ZOOM_MIN, Settings
 from .widgets import FlatButton, Link, logo_image
@@ -26,6 +27,10 @@ MONO_FONTS = ["Cascadia Mono", "Consolas", "JetBrains Mono", "DejaVu Sans Mono",
 COPY_ALL_LIMIT = 5 * MB
 DISK_CHECK_MS = 2000
 TAB_TITLE_MAX = 26
+DIRTY_MARK = "● "                    # in front of a tab / window title with unsaved changes
+FILE_TYPES = [("All files", "*.*"),
+              ("Text and code", "*.txt *.md *.json *.yaml *.yml *.log *.py *.js *.ts *.html *.css *.xml *.ini *.toml "
+                                "*.csv *.sh *.ps1 *.bat")]
 
 
 def enable_windows_dpi_awareness() -> str:
@@ -90,7 +95,10 @@ class App:
         self._watch_job = None
         self.find_visible = False
         self.dnd_ok = False
-        self.ask_open = self._ask_open_native            # tests replace this
+        self.ask_open = self._ask_open_native            # tests replace these four, so nothing blocks
+        self.ask_save_as = self._ask_save_as_native
+        self.ask_unsaved = self._ask_unsaved_native
+        self.confirm = self._confirm_native
         self.tab_widgets: dict = {}
         self.missing_from_session = 0
         self._session_job = None
@@ -266,7 +274,12 @@ class App:
         if self._logo is not None:
             tk.Label(h, image=self._logo, bg=T.VOID).pack(side="left", padx=(0, px(10)))
         tk.Label(h, text=APP_NAME.replace("TekTribe ", "TekTribe  "), bg=T.VOID, fg=T.GOLD, font=self.f_cta).pack(side="left")
-        FlatButton(h, "Open…", self.open_dialog, kind="primary", font=self.f_btn).pack(side="left", padx=(px(18), px(6)))
+        self.btn_file = FlatButton(h, "File ▾", self.file_menu_popup, kind="primary", font=self.f_btn)
+        self.btn_file.pack(side="left", padx=(px(18), px(6)))
+        self.btn_edit = FlatButton(h, "Edit ▾", self.edit_menu_popup, font=self.f_btn)
+        self.btn_edit.pack(side="left", padx=(0, px(6)))
+        self.btn_save = FlatButton(h, "Save", self.save_active, kind="secondary", font=self.f_btn)
+        self.btn_save.pack(side="left", padx=(0, px(6)))
         self.btn_recent = FlatButton(h, "Recent ▾", self.recent_menu, font=self.f_btn)
         self.btn_recent.pack(side="left")
         self.update_lbl = Link(h, "", URL_GITHUB, self.f_small, bg=T.VOID, command=self._open_release_page)
@@ -364,10 +377,11 @@ class App:
         self.st_left = tk.Label(bar, text="", bg=T.VOID, fg=T.TEXT_MUTED, font=self.f_small, anchor="w")
         self.st_left.pack(side="left", fill="x", expand=True)
         self.st_labels = {}
-        for key in ("pos", "lines", "size", "encoding", "newline", "language", "view"):
+        for key in ("edited", "pos", "lines", "size", "encoding", "newline", "language", "view"):
             lab = tk.Label(self.st_right, text="", bg=T.VOID, fg=T.TEXT, font=self.f_small)
             lab.pack(side="left", padx=(px(14), 0))
             self.st_labels[key] = lab
+        self.st_labels["edited"].config(fg=T.AMBER)
         self._st_left_width = 0
         self._painting_status = False
         self.st_left.bind("<Configure>", self._on_status_resize)
@@ -381,9 +395,13 @@ class App:
         box.place(relx=0.5, rely=0.38, anchor="center")
         tk.Label(box, text="Open a text file to begin", bg=T.VOID_PANEL, fg=T.GOLD, font=self.f_title).pack()
         hint = "Press Ctrl+O, click Open…" + (", or drag files onto this window." if self.dnd_ok else ".")
-        tk.Label(box, text=hint + "\nFiles are only ever read, never changed.", bg=T.VOID_PANEL, fg=T.TEXT_MUTED,
-                 font=self.f_body, justify="center").pack(pady=(px(8), px(14)))
-        FlatButton(box, "Open…", self.open_dialog, kind="primary", font=self.f_cta, padx=24, pady=8).pack()
+        tk.Label(box, text=hint + "\nCtrl+N starts a new file. A file only changes when you press Save.",
+                 bg=T.VOID_PANEL, fg=T.TEXT_MUTED, font=self.f_body, justify="center").pack(pady=(px(8), px(14)))
+        btns = tk.Frame(box, bg=T.VOID_PANEL)
+        btns.pack()
+        FlatButton(btns, "Open…", self.open_dialog, kind="primary", font=self.f_cta, padx=24, pady=8).pack(side="left")
+        FlatButton(btns, "New file", self.new_file, kind="secondary", font=self.f_cta, padx=24, pady=8).pack(
+            side="left", padx=(px(10), 0))
         self.empty_recent = tk.Frame(box, bg=T.VOID_PANEL)
         self.empty_recent.pack(pady=(px(18), 0))
         self._paint_empty_recent()
@@ -402,8 +420,8 @@ class App:
     # ------------------------------------------------------------------ keys
     def _bind_keys(self):
         r = self.root
-        r.bind("<Control-o>", lambda e: self.open_dialog())
-        r.bind("<Control-w>", lambda e: self.close_active())
+        for seq, fn in self._shortcuts():
+            r.bind(seq, lambda e, fn=fn: fn())
         r.bind("<Control-Tab>", lambda e: self.cycle(1) or "break")
         r.bind("<Control-Shift-Tab>", lambda e: self.cycle(-1) or "break")
         try:
@@ -412,25 +430,36 @@ class App:
             pass
         r.bind("<Control-Next>", lambda e: self.cycle(1))
         r.bind("<Control-Prior>", lambda e: self.cycle(-1))
-        r.bind("<Control-Shift-T>", lambda e: self.reopen_closed())
-        r.bind("<Control-Shift-S>", lambda e: self.toggle_view())
-        r.bind("<Control-Shift-s>", lambda e: self.toggle_view())
-        r.bind("<Control-Shift-R>", lambda e: self.toggle_rendered())
-        r.bind("<Control-Shift-r>", lambda e: self.toggle_rendered())
-        r.bind("<Control-f>", lambda e: self.open_find())
         r.bind("<F3>", lambda e: self.find_step(True))
         r.bind("<Shift-F3>", lambda e: self.find_step(False))
-        r.bind("<Control-g>", lambda e: self.goto_dialog())
         for seq in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"):
             r.bind(seq, lambda e: self.zoom(1))
         for seq in ("<Control-minus>", "<Control-KP_Subtract>"):
             r.bind(seq, lambda e: self.zoom(-1))
         r.bind("<Control-0>", lambda e: self.zoom_reset())
         r.bind("<F5>", lambda e: self.reload_active())
-        r.bind("<Control-r>", lambda e: self.reload_active())
         r.bind("<Alt-z>", lambda e: self.toggle_wrap(flip=True))
+        r.bind("<Alt-f>", lambda e: self.file_menu_popup())
+        r.bind("<Alt-e>", lambda e: self.edit_menu_popup())
         r.bind("<Control-comma>", lambda e: self.open_settings())
         r.bind("<F1>", lambda e: self.open_about())
+
+    def _shortcuts(self):
+        """App shortcuts that also go on each text area (ahead of Tk's own text keys, so e.g. Ctrl+O never
+        types a line break into the file before the Open window shows)."""
+        return [
+            ("<Control-n>", self.new_file), ("<Control-o>", self.open_dialog), ("<Control-s>", self.save_active),
+            ("<Control-Shift-S>", self.save_as_active), ("<Control-Shift-s>", self.save_as_active),
+            ("<Control-w>", self.close_active), ("<Control-Shift-T>", self.reopen_closed),
+            ("<Control-Shift-H>", self.toggle_view), ("<Control-Shift-h>", self.toggle_view),
+            ("<Control-Shift-R>", self.toggle_rendered), ("<Control-Shift-r>", self.toggle_rendered),
+            ("<Control-f>", self.open_find), ("<Control-g>", self.goto_dialog), ("<Control-r>", self.reload_active),
+        ]
+
+    def _bind_doc_keys(self, doc):
+        for seq, fn in self._shortcuts():
+            doc.text.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
+            doc.rtext.bind(seq, lambda e, fn=fn: (fn(), "break")[1])
 
     # ------------------------------------------------------------------ drag and drop (optional)
     def _setup_dnd(self):
@@ -492,8 +521,7 @@ class App:
     def _ask_open_native(self):
         return filedialog.askopenfilenames(
             parent=self.root, title="Open text files", initialdir=self.settings.last_folder or None,
-            filetypes=[("All files", "*.*"),
-                       ("Text and code", "*.txt *.md *.json *.yaml *.yml *.log *.py *.js *.ts *.html *.css *.xml *.ini *.toml *.csv *.sh *.ps1 *.bat")])
+            filetypes=FILE_TYPES)
 
     def open_dialog(self):
         paths = self.ask_open()
@@ -502,7 +530,9 @@ class App:
             self.open_paths(list(paths))
 
     def open_paths(self, paths, focus: bool = True):
-        """Open each file in its own tab. A file that is already open just gets focus."""
+        """Open each file in its own tab. A file that is already open just gets focus.
+        An untouched, empty new tab that is on screen makes way for the file, as in Notepad++."""
+        blank = self.active if self.active is not None and self._is_blank(self.active) else None
         last = None
         for p in paths:
             if not p:
@@ -514,15 +544,22 @@ class App:
             last = doc
         if last is not None and focus:
             self.select(last)
+        if blank is not None and last is not None and blank is not last:
+            self.close(blank)
         return last
 
-    def _add_doc(self, path: str, load: bool) -> DocView:
+    @staticmethod
+    def _is_blank(doc) -> bool:
+        return not doc.path and not doc.dirty and doc.state == READY and not doc.text.get("1.0", "1.1")
+
+    def _add_doc(self, path: str | None, load: bool) -> DocView:
         doc = DocView(self.doc_host, self, path)
         doc.deferred = not load
         self.docs.append(doc)
         self.register_drop(doc)
         self.register_drop(doc.text)
         self.register_drop(doc.rtext)
+        self._bind_doc_keys(doc)
         self._add_tab(doc)
         if load:
             doc.load()
@@ -530,9 +567,163 @@ class App:
         return doc
 
     def on_doc_ready(self, doc: DocView):
-        self.settings.remember_file(doc.path)
+        if doc.path:
+            self.settings.remember_file(doc.path)
         self.save_session(immediate=False)   # remember in memory now; write the file in the background
         self._paint_empty_recent()
+
+    # ------------------------------------------------------------------ new, save, save as, unsaved changes
+    def new_file(self) -> DocView:
+        """Ctrl+N: a new, empty tab called Untitled, in the Plain view, ready to type in."""
+        doc = self._add_doc(None, load=True)
+        self.select(doc)
+        return doc
+
+    def save_active(self) -> bool:
+        return self.save_doc(self.active) if self.active else False
+
+    def save_as_active(self) -> bool:
+        return self.save_doc(self.active, save_as=True) if self.active else False
+
+    def save_doc(self, doc: DocView, save_as: bool = False) -> bool:
+        """Save a tab (Ctrl+S), or pick a new name first (Save As, Ctrl+Shift+S, and the first save of a new file).
+        True when the file was written."""
+        if doc is None or doc not in self.docs:
+            return False
+        reason = doc.edit_block_reason()
+        if reason:
+            self.flash(reason, 6000)
+            return False
+        path = doc.path
+        if path and not save_as and not doc.dirty and os.path.exists(path):
+            self.flash("No changes to save.")                    # leave the file (and its modified time) alone
+            return True
+        if save_as or not path:
+            path = self.ask_save_as(doc)
+            if not path:
+                return False
+            path = os.path.abspath(path)
+            other = next((d for d in self.docs if d is not doc and d.key == path_key(path)), None)
+            if other is not None:
+                self.flash(f"“{os.path.basename(path)}” is open in another tab. Close that tab first, or pick "
+                           "another name.", 7000)
+                return False
+        if doc.info.lossy and not doc._lossy_ok:
+            if not self.confirm("Save this file?",
+                                f"Some bytes in “{doc.title()}” could not be read as text and show as \ufffd. "
+                                "Saving writes them as \ufffd too, so those bytes will change.\n\nSave anyway?"):
+                return False
+            doc._lossy_ok = True
+        try:
+            try:
+                doc.save_to(path)
+            except writer.CannotEncode as exc:
+                if not self.confirm("Save as UTF-8?", f"{exc}\n\nSave it as UTF-8 instead? UTF-8 can hold every "
+                                    "character and opens in any modern program."):
+                    return False
+                doc.save_to(path, encoding=UTF8)
+        except writer.SaveError as exc:
+            messagebox.showerror("Couldn't save", str(exc), parent=self.root)
+            return False
+        self.settings.remember_file(doc.path)
+        self.settings.last_folder = os.path.dirname(doc.path)
+        self.save_session(immediate=False)
+        self._paint_empty_recent()
+        self.refresh_all()
+        self.flash(f"Saved {doc.title()}.")
+        return True
+
+    def keep_or_discard(self, doc: DocView) -> bool:
+        """Before a tab with unsaved changes goes away: Save / Don't save / Cancel. True = carry on closing."""
+        if not doc.dirty:
+            return True
+        if doc is not self.active:
+            self.select(doc)
+        answer = self.ask_unsaved(doc)
+        if answer == "save":
+            return self.save_doc(doc)
+        return answer == "discard"
+
+    def confirm_discard(self, doc: DocView) -> bool:
+        """Reload of a tab with unsaved changes: reading the file again throws them away."""
+        return self.confirm("Reload and lose your changes?",
+                            f"“{doc.title()}” has changes that are not saved. Reading the file again will throw them "
+                            "away.\n\nReload anyway?")
+
+    def _ask_save_as_native(self, doc: DocView):
+        name = doc.title() if doc.path else "Untitled.txt"
+        folder = os.path.dirname(doc.path) if doc.path else (self.settings.last_folder or None)
+        ext = os.path.splitext(name)[1] or ".txt"
+        return filedialog.asksaveasfilename(parent=self.root, title="Save as", initialdir=folder, initialfile=name,
+                                            defaultextension=ext, filetypes=FILE_TYPES) or ""
+
+    def _ask_unsaved_native(self, doc: DocView) -> str:
+        return SaveChangesDialog(self, doc.title()).run()
+
+    def _confirm_native(self, title: str, message: str) -> bool:
+        return bool(messagebox.askyesno(title, message, parent=self.root))
+
+    # ------------------------------------------------------------------ File and Edit menus
+    def _menu(self):
+        return tk.Menu(self.root, tearoff=0, bg=T.VOID_RAISED, fg=T.TEXT, activebackground=T.TEAL_DIM,
+                       activeforeground=T.ICE, font=self.f_small, disabledforeground=T.DISABLED_FG)
+
+    def build_file_menu(self) -> tk.Menu:
+        d = self.active
+        has = d is not None and d.state == READY
+        on = "normal" if has else "disabled"
+        m = self._menu()
+        m.add_command(label="New", accelerator="Ctrl+N", command=self.new_file)
+        m.add_command(label="Open…", accelerator="Ctrl+O", command=self.open_dialog)
+        m.add_separator()
+        m.add_command(label="Save", accelerator="Ctrl+S", command=self.save_active, state=on)
+        m.add_command(label="Save as…", accelerator="Ctrl+Shift+S", command=self.save_as_active, state=on)
+        m.add_separator()
+        m.add_command(label="Reload from disk", accelerator="F5", command=self.reload_active,
+                      state="normal" if has and d.path else "disabled")
+        m.add_command(label="Close tab", accelerator="Ctrl+W", command=self.close_active,
+                      state="normal" if d is not None else "disabled")
+        m.add_separator()
+        m.add_command(label="Exit", accelerator="Alt+F4", command=self.on_close)
+        return m
+
+    def build_edit_menu(self) -> tk.Menu:
+        d = self.active
+        editing = "normal" if d is not None and d.is_editing() else "disabled"
+        ready = "normal" if d is not None and d.state == READY else "disabled"
+        m = self._menu()
+        m.add_command(label="Undo", accelerator="Ctrl+Z", command=lambda: self._edit("undo"), state=editing)
+        m.add_command(label="Redo", accelerator="Ctrl+Y", command=lambda: self._edit("redo"), state=editing)
+        m.add_separator()
+        m.add_command(label="Cut", accelerator="Ctrl+X", command=lambda: self._edit("cut"), state=editing)
+        m.add_command(label="Copy", accelerator="Ctrl+C", command=lambda: self._edit("copy"), state=ready)
+        m.add_command(label="Paste", accelerator="Ctrl+V", command=lambda: self._edit("paste"), state=editing)
+        m.add_command(label="Select all", accelerator="Ctrl+A", command=lambda: self._edit("select_all"), state=ready)
+        m.add_separator()
+        m.add_command(label="Find…", accelerator="Ctrl+F", command=self.open_find, state=ready)
+        m.add_command(label="Go to line…", accelerator="Ctrl+G", command=self.goto_dialog, state=ready)
+        if d is not None and d.state == READY and not d.is_editing():
+            m.add_separator()
+            m.add_command(label=d.edit_block_reason() or "To edit, switch to the Plain view", state="disabled")
+        return m
+
+    def _edit(self, action: str):
+        d = self.active
+        if d is None:
+            return
+        getattr(d, action)()
+        d.shown.focus_set()
+
+    def _popup_under(self, menu, button):
+        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+
+    def file_menu_popup(self):
+        self._popup_under(self.build_file_menu(), self.btn_file)
+        return "break"
+
+    def edit_menu_popup(self):
+        self._popup_under(self.build_edit_menu(), self.btn_edit)
+        return "break"
 
     # ------------------------------------------------------------------ tabs
     def _add_tab(self, doc: DocView):
@@ -560,13 +751,15 @@ class App:
         self._paint_tabs()
 
     def _paint_tabs(self):
-        for doc, (f, accent, row, lab, x) in self.tab_widgets.items():
+        for doc, (f, accent, row, lab, x) in list(self.tab_widgets.items()):
+            if not self._alive(f):                    # tab already gone (closing, rebuilt): nothing to paint
+                continue
             on = doc is self.active
             bg = T.VOID_PANEL if on else T.VOID_RAISED
             for w in (f, row, lab, x):
                 w.configure(bg=bg)
             accent.configure(bg=T.GOLD if on else T.VOID_RAISED)
-            mark = {ERROR: "⚠ ", BINARY: "⚠ "}.get(doc.state, "")
+            mark = {ERROR: "⚠ ", BINARY: "⚠ "}.get(doc.state, DIRTY_MARK if doc.dirty else "")
             lab.configure(text=mark + shorten(doc.title(), TAB_TITLE_MAX), fg=T.TEXT if on else T.TEXT_MUTED,
                           font=self.f_small)
             x.configure(fg=T.TEXT_MUTED, font=self.f_small)
@@ -631,13 +824,17 @@ class App:
         if self.find_visible:
             self._find_typed()
 
-    def close(self, doc: DocView):
+    def close(self, doc: DocView, ask: bool = True) -> bool:
+        """Close a tab. With unsaved changes it asks first; False means you chose Cancel (the tab stays)."""
         if doc not in self.docs:
-            return
+            return True
+        if ask and not self.keep_or_discard(doc):
+            return False
         i = self.docs.index(doc)
         self.docs.remove(doc)
-        self.closed_stack.append(doc.path)
-        del self.closed_stack[:-20]
+        if doc.path:
+            self.closed_stack.append(doc.path)
+            del self.closed_stack[:-20]
         w = self.tab_widgets.pop(doc, None)
         if w:
             w[0].destroy()
@@ -649,6 +846,7 @@ class App:
                 self.select(self.docs[min(i, len(self.docs) - 1)])
         self.save_session(immediate=False)
         self.refresh_all()
+        return True
 
     def close_active(self):
         if self.active:
@@ -656,11 +854,15 @@ class App:
 
     def close_others(self, keep: DocView):
         for d in [d for d in self.docs if d is not keep]:
-            self.close(d)
+            if not self.close(d):
+                return False
+        return True
 
     def close_all(self):
         for d in list(self.docs):
-            self.close(d)
+            if not self.close(d):
+                return False
+        return True
 
     def reopen_closed(self):
         while self.closed_stack:
@@ -681,11 +883,15 @@ class App:
     def tab_context_menu(self, event, doc):
         m = tk.Menu(self.root, tearoff=0, bg=T.VOID_RAISED, fg=T.TEXT, activebackground=T.TEAL_DIM, activeforeground=T.ICE,
                     font=self.f_small)
+        m.add_command(label="Save", command=lambda: self.save_doc(doc))
+        m.add_command(label="Save as…", command=lambda: self.save_doc(doc, save_as=True))
+        m.add_separator()
         m.add_command(label="Close", command=lambda: self.close(doc))
         m.add_command(label="Close other tabs", command=lambda: self.close_others(doc))
         m.add_command(label="Close all tabs", command=self.close_all)
         m.add_separator()
-        m.add_command(label="Copy file path", command=lambda: self._copy_to_clipboard(doc.path, "Path copied."))
+        m.add_command(label="Copy file path", command=lambda: self._copy_to_clipboard(doc.path, "Path copied."),
+                      state="normal" if doc.path else "disabled")
         m.tk_popup(event.x_root, event.y_root)
 
     def tab_list_menu(self):
@@ -694,7 +900,8 @@ class App:
         if not self.docs:
             m.add_command(label="No tabs open", state="disabled")
         for d in self.docs:
-            m.add_command(label=("● " if d is self.active else "   ") + d.title(), command=lambda d=d: self.select(d))
+            m.add_command(label=("▸ " if d is self.active else "   ") + (DIRTY_MARK if d.dirty else "") + d.title(),
+                          command=lambda d=d: self.select(d))
         b = self.btn_tabs
         m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
 
@@ -749,7 +956,7 @@ class App:
             d.shown.focus_set()
 
     def toggle_view(self):
-        """Ctrl+Shift+S: between Plain and Syntax (from Rendered it goes to Syntax)."""
+        """Ctrl+Shift+H: between Plain and Syntax (from Rendered it goes to Syntax)."""
         if self.active:
             self.set_view(True if self.active.rendered else not self.active.syntax_on)
 
@@ -916,12 +1123,22 @@ class App:
             self.active.shown.focus_set()
 
     # ------------------------------------------------------------------ keeping the bars in step with the active tab
+    @staticmethod
+    def _alive(widget) -> bool:
+        try:
+            return bool(widget.winfo_exists())
+        except tk.TclError:
+            return False
+
     def on_doc_changed(self, doc: DocView, light: bool = False):
+        if doc not in self.docs or not self._alive(self.top) or not self._alive(self.viewbar):
+            return                                    # a late repaint for a closed tab, or a window going away: skip
         self._paint_tabs() if not light else None
         if doc is self.active:
             self._paint_status()
             if not light:
                 self._sync_viewbar()
+                self._paint_title()
 
     def refresh_all(self):
         self._paint_tabs()
@@ -931,9 +1148,14 @@ class App:
             self.empty.pack(fill="both", expand=True)
             self.root.title(f"{APP_NAME}  ·  v{APP_VERSION}")
         else:
-            d = self.active
-            if d:
-                self.root.title(f"{d.title()}  -  {APP_NAME}")
+            self._paint_title()
+
+    def _paint_title(self):
+        d = self.active
+        if d is not None:
+            title = f"{DIRTY_MARK if d.dirty else ''}{d.title()}  -  {APP_NAME}"
+            if self.root.title() != title:
+                self.root.title(title)
 
     def _sync_viewbar(self):
         d = self.active
@@ -999,6 +1221,7 @@ class App:
         nl = st["newline"]
         self._set_label(labs["newline"], {"none": "", "": ""}.get(nl, nl))
         self._set_label(labs["language"], st["language"])
+        self._set_label(labs["edited"], "Unsaved changes" if st["dirty"] else "")
         view = {"rendered": "Rendered view", "syntax": "Syntax view", "plain": "Plain view"}[d.view_name()]
         self._set_label(labs["view"], st["progress"] or (view if d.state == READY else {LOADING: "Loading…", ERROR: "Can't open", BINARY: "Not text"}.get(d.state, "")),
                         fg=T.AMBER if st["progress"] else T.TEXT)
@@ -1042,7 +1265,7 @@ class App:
         """Remember open tabs in memory now. The file is written in a later turn unless you ask to write now
         (when the window is closing), so a slow disk or antivirus scan cannot freeze the window."""
         s = self.settings
-        s.session_tabs = [d.path for d in self.docs]
+        s.session_tabs = [d.path for d in self.docs if d.path]            # new, unsaved tabs have no file to reopen
         s.session_active = self.active.path if self.active else ""
         if immediate:
             self._cancel_session_job()
@@ -1168,7 +1391,8 @@ class App:
         job = {"done": False, "res": None}
 
         def work():
-            job["res"] = updates.check_latest()
+            with gcguard.paused():
+                job["res"] = updates.check_latest()
             job["done"] = True
 
         def poll():
@@ -1210,6 +1434,10 @@ class App:
             messagebox.showinfo("Check for updates", res.message, parent=parent)
 
     def on_close(self):
+        """The window's ✕ (and Alt+F4). Asks about each tab with unsaved changes; Cancel keeps the window open."""
+        for d in [d for d in self.docs if d.dirty]:
+            if not self.keep_or_discard(d):
+                return False
         s = self.settings
         if s.remember_window:
             try:
@@ -1222,6 +1450,7 @@ class App:
         self.save_session(immediate=True)    # wait for the file so a close does not drop the last session
         self.shutdown()
         self.root.destroy()
+        return True
 
     def shutdown(self):
         """Cancel every timer this window started, so none fires after it is gone."""

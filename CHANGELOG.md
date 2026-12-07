@@ -2,6 +2,38 @@
 
 All notable changes to TekTribe Text Viewer. Versions follow [semantic versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-06
+The viewer becomes a light, Notepad-style editor. A file still only changes when you press Save.
+
+### Added
+- **Editing in the Plain view.** Syntax and Rendered stay read-only previews and catch up about 300 ms after you stop
+  typing (only the preview on screen rebuilds, so big files stay quick; switching views never shows an old preview).
+- **File ▾ menu**: New (`Ctrl+N`, an *Untitled* tab), Open (`Ctrl+O`), Save (`Ctrl+S`), Save as (`Ctrl+Shift+S`),
+  Reload, Close tab, Exit. A Save button in the top bar; Save / Save as on the tab's right-click menu.
+- **Edit ▾ menu**: Undo (`Ctrl+Z`), Redo (`Ctrl+Y`, `Ctrl+Shift+Z`), Cut, Copy, Paste, Select all, Find, Go to line.
+  Unlimited undo from Tk's own undo history, which starts empty once a file is loaded.
+- **Unsaved-changes mark** (●) on the tab and window title, and "Unsaved changes" in the status bar. Undo back to the
+  saved text clears it.
+- **Save / Don't save / Cancel** when closing an edited tab, other tabs, all tabs or the window (in the app's own
+  colours and scale). Reload of an edited tab asks first.
+- **Save keeps the file's format**: encoding, byte-order mark only if it had one, line endings and the final line break.
+  Mixed line endings are saved with the most common one; new files are UTF-8 with Windows line endings.
+- **Safe saving** through a temporary file swapped into place (new `writer.py`, the only module that writes your
+  files). Read-only files are refused with a hint to use Save as; characters that do not fit the file's encoding offer a
+  switch to UTF-8; unreadable bytes get a warning first.
+- Opening a file replaces an empty, untouched *Untitled* tab, as in Notepad++.
+
+### Changed
+- The Plain / Syntax switch moved from `Ctrl+Shift+S` to **`Ctrl+Shift+H`** (`Ctrl+Shift+S` is now Save as).
+- App shortcuts on the text area run before Tk's own text keys, so e.g. `Ctrl+O` never types a line break.
+- Partly loaded big files and binary files shown as text cannot be edited or saved (it would damage them).
+- Save with no changes does nothing, so the file and its modified time stay as they are.
+
+### Fixed
+- The rare test crash "Tcl_AsyncDelete: async handler deleted by the wrong thread": helper threads that read files or
+  check for updates now pause Python's clean-up, and each test frees its windows on the main thread.
+- A late repaint of the unsaved mark for a tab that had just gone no longer raises "invalid command name".
+
 ## [0.1.0] - 2026-12-05
 First working version. A viewer only: it never writes to the files it opens.
 

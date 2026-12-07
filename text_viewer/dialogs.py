@@ -281,7 +281,7 @@ class SettingsDialog:
         self.pv_body = tk.Label(self.preview, text=SAMPLE, anchor="w", justify="left", wraplength=px(380))
         self.pv_muted = tk.Label(self.preview, text="Muted text · file name, size and other details", anchor="w")
         self.pv_row = tk.Frame(self.preview)
-        self.pv_ok = tk.Label(self.pv_row, text="✓ Read-only", padx=px(8), pady=px(2))
+        self.pv_ok = tk.Label(self.pv_row, text="✓ Saved", padx=px(8), pady=px(2))
         self.pv_sel = tk.Label(self.pv_row, text="Selected row", padx=px(8), pady=px(2))
         self.pv_btn = tk.Label(self.pv_row, text="OPEN", padx=px(12), pady=px(3))
         for w in (self.pv_title, self.pv_body, self.pv_muted):
@@ -345,7 +345,7 @@ class SettingsDialog:
         FlatButton(row, "Clear recent files", self.clear_recent, kind="ghost", font=app.f_small, padx=10, pady=4).pack(side="left")
         FlatButton(row, "Check for updates now", app.check_updates_manual, font=app.f_small, padx=10, pady=4).pack(
             side="left", padx=px(8))
-        tk.Label(b, text="Only contacts GitHub when you click. Text Viewer never changes the files you open.",
+        tk.Label(b, text="Only contacts GitHub when you click. A file only changes when you press Save.",
                  bg=T.VOID_PANEL, fg=T.TEXT_MUTED, font=app.f_small, anchor="w", justify="left",
                  wraplength=px(380)).grid(row=rec_row + 1, column=0, columnspan=2, sticky="w", pady=(px(6), 0))
 
@@ -506,8 +506,8 @@ class AboutDialog:
         tk.Label(t, text=APP_NAME, bg=T.VOID_PANEL, fg=T.GOLD, font=app.f_title, anchor="w").pack(anchor="w")
         tk.Label(t, text=f"Version {APP_VERSION}", bg=T.VOID_PANEL, fg=T.TEXT, font=app.f_body, anchor="w").pack(anchor="w")
 
-        tk.Label(c, text="Read text files in plain, syntax-coloured or rendered (Markdown) view, with tabs.\n"
-                         "Files are only ever read, never changed. Everything runs on this PC.",
+        tk.Label(c, text="Read and edit text files in plain, syntax-coloured or rendered (Markdown) view, with tabs.\n"
+                         "A file only changes when you press Save. Everything runs on this PC.",
                  bg=T.VOID_PANEL, fg=T.TEXT_MUTED, font=app.f_small, justify="left", anchor="w",
                  wraplength=px(520)).pack(fill="x", pady=(px(14), px(10)))
 
@@ -588,3 +588,57 @@ class GoToDialog:
 
     def cancel(self):
         self.win.destroy()
+
+
+class SaveChangesDialog:
+    """'Save changes to notes.txt?' with Save / Don't save / Cancel, in the app's own colours and scale.
+
+    Call .run() to wait for the answer: "save", "discard" or "cancel" (closing the window or Escape = cancel).
+    """
+
+    def __init__(self, app, name: str, detail: str = ""):
+        self.app = app
+        self.answer = "cancel"
+        win = self.win = tk.Toplevel(app.root)
+        win.title("Unsaved changes")
+        win.configure(bg=T.VOID_PANEL)
+        win.transient(app.root)
+        win.resizable(False, False)
+        style_titlebar(win, T.is_dark(T.VOID))
+        c = tk.Frame(win, bg=T.VOID_PANEL)
+        c.pack(padx=px(22), pady=px(18))
+        tk.Label(c, text=f"Save changes to “{name}”?", bg=T.VOID_PANEL, fg=T.GOLD, font=app.f_cta,
+                 anchor="w").pack(anchor="w")
+        tk.Label(c, text=detail or "If you don't save, your changes will be lost.", bg=T.VOID_PANEL, fg=T.TEXT,
+                 font=app.f_body, anchor="w", justify="left", wraplength=px(420)).pack(anchor="w", pady=(px(6), 0))
+        row = tk.Frame(c, bg=T.VOID_PANEL)
+        row.pack(fill="x", pady=(px(16), 0))
+        self.btn_save = FlatButton(row, "Save", lambda: self.done("save"), kind="primary", font=app.f_btn, padx=20)
+        self.btn_save.pack(side="right")
+        self.btn_discard = FlatButton(row, "Don't save", lambda: self.done("discard"), kind="secondary", font=app.f_btn)
+        self.btn_discard.pack(side="right", padx=px(8))
+        self.btn_cancel = FlatButton(row, "Cancel", lambda: self.done("cancel"), kind="ghost", font=app.f_btn)
+        self.btn_cancel.pack(side="right")
+        win.bind("<Return>", lambda e: self.done("save"))
+        win.bind("<KP_Enter>", lambda e: self.done("save"))
+        win.bind("<Escape>", lambda e: self.done("cancel"))
+        win.protocol("WM_DELETE_WINDOW", lambda: self.done("cancel"))
+        center_over(win, app.root)
+        scaling.clamp_when_mapped(win)
+        win.focus_set()
+
+    def done(self, answer: str):
+        self.answer = answer
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        self.win.destroy()
+
+    def run(self) -> str:
+        try:
+            self.win.grab_set()
+        except tk.TclError:
+            pass
+        self.app.root.wait_window(self.win)
+        return self.answer

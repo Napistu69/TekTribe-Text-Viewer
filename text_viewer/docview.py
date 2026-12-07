@@ -1,7 +1,8 @@
-"""One open file: a read-only text area with line numbers, a notice bar, colouring and find.
+"""One open file (or a new, unsaved one): a text area with line numbers, a notice bar, colouring and find.
 
-A DocView never writes to the file it shows. It reads on a helper thread, fills the text area in small
-slices so the window stays responsive for big files, and colours the text in the background.
+It reads on a helper thread, fills the text area in small slices so the window stays responsive for big files,
+and colours the text in the background. You type in the Plain view; Syntax and Rendered are read-only previews
+that catch up a moment after you stop typing. The file on disk only changes when you Save (see writer.py).
 """
 from __future__ import annotations
 
@@ -13,10 +14,12 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
+from . import gcguard
 from . import highlight as H
 from . import reader
 from . import render
 from . import theme as T
+from . import writer
 from .reader import MB, LoadedText, ViewerError
 from .scaling import hair, px
 
@@ -27,10 +30,16 @@ FIND_SECONDS = 0.25
 BLOCK_LINES = 4000
 _ASTRAL = re.compile("[\U00010000-\U0010ffff]")
 LOADING, READY, BINARY, ERROR = "loading", "ready", "binary", "error"
+PREVIEW_MS = 300                # the previews catch up this long after the last edit
+# Runs inside Tk after every command on the text area; only edits (insert / delete / replace) reach Python.
+_EDIT_TRACE = ("proc ::tv_edit_trace {cb cmd args} "
+               "{ switch -- [lindex $cmd 1] { insert - delete - replace { uplevel #0 $cb } } }")
 
 
 def path_key(path: str) -> str:
     """Identity of a file for 'is it already open?' checks."""
+    if not path:
+        return ""
     try:
         return os.path.normcase(os.path.realpath(os.path.abspath(path)))
     except OSError:
@@ -38,11 +47,18 @@ def path_key(path: str) -> str:
 
 
 class DocView(tk.Frame):
-    def __init__(self, parent, app, path: str):
+    _untitled_count = 0
+
+    def __init__(self, parent, app, path: str | None):
         super().__init__(parent, bg=T.VOID_PANEL)
         self.app = app
-        self.path = os.path.abspath(path)
-        self.key = path_key(path)
+        self.path = os.path.abspath(path) if path else ""      # "" = a new file that has not been saved yet
+        self.untitled = ""
+        if not self.path:
+            DocView._untitled_count += 1
+            n = DocView._untitled_count
+            self.untitled = "Untitled" if n == 1 else f"Untitled {n}"
+        self.key = path_key(path) if path else f"<{self.untitled}>"
         self.state = LOADING
         self.info: LoadedText | None = None
         self.error_text = ""
@@ -52,6 +68,8 @@ class DocView(tk.Frame):
         md = app.settings.markdown_view
         if md != "same" and render.is_markdown_name(self.path):
             self.rendered, self.syntax_on = md == "rendered", md == "syntax"
+        if not self.path:                       # a new file starts where you can type
+            self.rendered = self.syntax_on = False
         self.detected = H.PLAIN
         self.wrap = bool(app.settings.word_wrap)
         self.stamp: tuple | None = None
@@ -81,6 +99,14 @@ class DocView(tk.Frame):
         self._r_links: dict = {}                # line -> [(start col, end col, url)] for clickable links
         self._r_last_paint = 0.0
         self._r_frac = 0.0                      # where to scroll to once the page is built
+        self._ends_nl = False                   # the file ended with a line break (kept out of the text area, saved back)
+        self._chars = 0
+        self._dirty_shown = False               # what the tab and title last showed (see the dirty property)
+        self._tracking = False                  # edits are being watched (off while the file is being read in)
+        self._edited = False                    # changed since it was read (line count etc. come from the text area)
+        self._preview_stale = False             # an edit has not reached the Syntax / Rendered previews yet
+        self._hl_tags_stale = False             # colour tags belong to older text: clear them before colouring again
+        self._lossy_ok = False                  # you agreed once to save a file whose unreadable bytes became \ufffd
         self._build()
         self.restyle()
 
@@ -93,6 +119,7 @@ class DocView(tk.Frame):
         self.vsb = ttk.Scrollbar(self.body, orient="vertical", command=self._yview)
         self.hsb = ttk.Scrollbar(self.body, orient="horizontal")
         self.text = tk.Text(self.body, wrap="word" if self.wrap else "none", undo=False, state="disabled",
+                            maxundo=-1, autoseparators=True,
                             borderwidth=0, highlightthickness=0, padx=px(8), pady=px(4), cursor="xterm",
                             exportselection=False, takefocus=True, font=self.app.f_text,
                             yscrollcommand=lambda a, b: self._on_yscroll(a, b, self.text),
@@ -121,6 +148,17 @@ class DocView(tk.Frame):
         t.bind("<KeyRelease>", lambda e: self._notify(), add="+")
         t.bind("<Control-a>", self._select_all)
         t.bind("<Control-A>", self._select_all)
+        for seq in ("<Control-z>",):
+            t.bind(seq, lambda e: self.undo() or "break")
+        for seq in ("<Control-y>", "<Control-Z>", "<Control-Shift-Z>", "<Control-Shift-z>"):
+            t.bind(seq, lambda e: self.redo() or "break")
+        t.bind("<<Undo>>", lambda e: self.undo() or "break")
+        t.bind("<<Redo>>", lambda e: self.redo() or "break")
+        t.bind("<<Modified>>", lambda e: self._on_modified())
+        t.bind("<Key>", self._key_in_preview, add="+")
+        if not self.tk.call("info", "procs", "::tv_edit_trace"):
+            self.tk.eval(_EDIT_TRACE)
+        self.tk.call("trace", "add", "execution", str(t), "leave", ("::tv_edit_trace", self.register(self._on_edit)))
         t.bind("<Configure>", lambda e: self.schedule_gutter())
         for seq, d in (("<Control-MouseWheel>", None), ("<Control-Button-4>", 1), ("<Control-Button-5>", -1)):
             t.bind(seq, lambda e, d=d: self._zoom_wheel(e, d))
@@ -279,21 +317,29 @@ class DocView(tk.Frame):
         self._force_text = force_text
         self.state = LOADING
         self.progress = "Loading…"
+        self._stop_editing()
         self._cancel_hl()
         self._reset_render()
         self._set_text("")
         self._relayout()
         self._paint_panel()
+        if not self.path:                               # a new file: nothing to read
+            self.info = LoadedText(path="", newline="none")
+            self.detected = H.PLAIN
+            self._ends_nl, self._chars, self._body = False, 0, ""
+            self._later("insert", 1, self._finish_load)
+            return
         job = self._job = {"done": False, "info": None, "error": None}
         limit = reader.MAX_LOAD_BYTES
 
         def work():
-            try:
-                job["info"] = reader.load_file(self.path, limit, force_text=force_text)
-            except ViewerError as exc:
-                job["error"] = str(exc)
-            except Exception as exc:                       # never let a helper thread die silently
-                job["error"] = f"Something unexpected went wrong while reading the file ({exc.__class__.__name__})."
+            with gcguard.paused():                         # no cycle collection on this thread (see gcguard.py)
+                try:
+                    job["info"] = reader.load_file(self.path, limit, force_text=force_text)
+                except ViewerError as exc:
+                    job["error"] = str(exc)
+                except Exception as exc:                   # never let a helper thread die silently
+                    job["error"] = f"Something unexpected went wrong while reading the file ({exc.__class__.__name__})."
             job["done"] = True
 
         threading.Thread(target=work, daemon=True).start()
@@ -372,6 +418,7 @@ class DocView(tk.Frame):
         self.progress = ""
         info = self.info
         self.text.mark_set("insert", "1.0")
+        self._start_editing()
         for note in info.notes:
             self.banner(note, warn=True, key="note")
         limit = self.app.settings.syntax_limit_mb * MB
@@ -410,7 +457,12 @@ class DocView(tk.Frame):
         self.app.on_doc_ready(self)
 
     def reload(self):
-        """Read the file again, keeping the scroll position (or following the end if you were at the end)."""
+        """Read the file again, keeping the scroll position (or following the end if you were at the end).
+        With unsaved changes it asks first, since reading the file again throws them away."""
+        if not self.path:
+            return
+        if self.dirty and not self.app.confirm_discard(self):
+            return
         frac = self.text.yview()
         at_end = frac[1] >= 0.999 and frac[0] > 0
         insert = self.text.index("insert")
@@ -450,6 +502,7 @@ class DocView(tk.Frame):
         if self.state != READY and self.state != LOADING:
             self.syntax_on = on
             return
+        self._flush_previews()
         self._leave_rendered()
         self.syntax_on = on
         self.clear_banner("big")
@@ -458,6 +511,7 @@ class DocView(tk.Frame):
             self._start_highlight()
         else:
             self._pause_hl()
+        self._sync_edit_state()
         self._notify()
 
     def set_language(self, name: str):
@@ -496,6 +550,9 @@ class DocView(tk.Frame):
     def _start_highlight(self):
         if self._hl_done or self.state != READY:
             return
+        if self._hl_tags_stale:                         # the text was edited since these colours were made
+            self._hl_tags_stale = False
+            self._reset_highlight()
         if self._hl_gen is not None:                    # paused earlier: carry on
             self._later("hl", 1, self._hl_tick)
             return
@@ -584,11 +641,13 @@ class DocView(tk.Frame):
             return False
         if self.rendered:
             return True
+        self._flush_previews()
         if self.state == READY and self._chars > render.MAX_CHARS:
             self.banner(f"This file is too big to show as a page (over {render.MAX_CHARS // MB} MB). Plain and Syntax "
                         "views still work.", warn=True, key="render")
             return False
         frac = self.shown.yview()[0] if self.state == READY else 0.0
+        self._flush_previews()
         self.rendered = True
         self.clear_banner("big")
         self.clear_find()
@@ -597,6 +656,7 @@ class DocView(tk.Frame):
             self._relayout()
             self._start_render()
             self.shown.focus_set()
+        self._sync_edit_state()
         self._notify()
         return True
 
@@ -612,6 +672,7 @@ class DocView(tk.Frame):
             self.schedule_gutter(immediate=True)
             self.text.update_idletasks()
             self.text.yview_moveto(frac)
+        self._sync_edit_state()
 
     def render_idle(self) -> bool:
         """True when the formatted page is complete (or not wanted). For tests and screenshots."""
@@ -1225,10 +1286,240 @@ class DocView(tk.Frame):
         i = bisect.bisect_left(self._find_starts, key)
         return i + 1 if i < len(self._find_starts) and self._find_starts[i] == key else 0
 
+    # ------------------------------------------------------------------ editing
+    def can_edit(self) -> bool:
+        """True when what you see is the whole file as it really is, so typing and saving are safe."""
+        return self.state == READY and self.info is not None and self.info.editable and not self._force_text
+
+    def edit_block_reason(self) -> str:
+        """A plain sentence on why this tab can't be edited, or '' when it can."""
+        if self.state != READY or self.info is None:
+            return "Wait for the file to finish opening."
+        if self.info.truncated:
+            return "Only the start of this very big file is loaded, so it can't be edited or saved here."
+        if self._force_text or not self.info.editable:
+            return "This isn't a text file, so it can't be edited here."
+        return ""
+
+    def is_editing(self) -> bool:
+        """True when you can type right now: an editable file in the Plain view."""
+        return self.can_edit() and not self.syntax_on and not self.rendered
+
+    @property
+    def dirty(self) -> bool:
+        """Unsaved changes. Read straight from Tk's own "modified" flag, so it is never behind a keystroke, and
+        undo back to the saved text clears it."""
+        if not self._tracking or self.closed:
+            return False
+        try:
+            return bool(self.text.edit_modified())
+        except tk.TclError:
+            return False
+
+    def _start_editing(self):
+        """The file is in the text area: start fresh undo history and watch for edits."""
+        t = self.text
+        t.configure(undo=True, maxundo=-1, autoseparators=True)
+        t.edit_reset()
+        t.edit_modified(False)
+        self._dirty_shown = False
+        self._edited = False
+        self._preview_stale = False
+        self._tracking = True
+        self._sync_edit_state()
+
+    def _stop_editing(self):
+        """The text area is about to be refilled (open / reload): no undo history, no edit watching."""
+        self._tracking = False
+        self._cancel("preview")
+        self._preview_stale = False
+        self._hl_tags_stale = False
+        self._lossy_ok = False
+        try:
+            self.text.configure(undo=False)
+            self.text.edit_reset()
+        except tk.TclError:
+            pass
+        was = self._dirty_shown
+        self._dirty_shown = False
+        self._edited = False
+        if was:
+            self._notify()
+
+    def _sync_edit_state(self):
+        """Typing works in the Plain view only; Syntax and Rendered are read-only previews."""
+        if self.state != READY or self.closed:
+            return
+        want = "normal" if self.is_editing() else "disabled"
+        try:
+            if str(self.text.cget("state")) != want:
+                self.text.configure(state=want)
+        except tk.TclError:
+            pass
+
+    def _on_edit(self):
+        """Called by Tk after every insert / delete / replace on the text area."""
+        if not self._tracking or self.closed:
+            return
+        self._edited = True
+        self._preview_stale = True
+        self._find_starts = []
+        self._later("preview", PREVIEW_MS, self._refresh_previews)
+        self.schedule_gutter()                                  # new or removed lines renumber at once
+        self._notify(light=True)
+
+    def _on_modified(self):
+        """Tk's modified flag changed: it turns on with the first edit, and off on Save or undo back to the save."""
+        if not self._tracking or self.closed:
+            return
+        now = self.dirty
+        if now != self._dirty_shown:
+            self._dirty_shown = now
+            self._notify()
+
+    def _key_in_preview(self, event):
+        """A key typed into a read-only preview: say how to edit instead of silently ignoring it."""
+        if self.state != READY or self.is_editing() or not event.char or not event.char.isprintable():
+            return
+        if event.state & 0x4:                                   # Ctrl held: a shortcut, not typing
+            return
+        reason = self.edit_block_reason()
+        self.app.flash(reason or "This is a read-only preview. Click Plain (Ctrl+Shift+H from Syntax) to edit.", 5000)
+
+    def _refresh_previews(self):
+        """Bring the previews up to date with the edited text. The one on screen rebuilds now; a hidden one
+        just forgets its old content and rebuilds when you switch to it, so typing in a big file stays quick."""
+        self._cancel("preview")
+        if not self._preview_stale or self.closed or self.state != READY:
+            return
+        self._preview_stale = False
+        try:
+            self._chars = int(self.text.tk.call(self.text._w, "count", "-chars", "1.0", "end-1c"))
+        except (tk.TclError, ValueError):
+            pass
+        # colours: drop the old work; old tags are cleared just before colouring again
+        self._cancel_hl()
+        self._src = None
+        self._hl_tags_stale = True
+        if self.syntax_on:
+            self._start_highlight()
+        # formatted page
+        self._cancel_render()
+        self._r_done = False
+        if self.rendered:
+            self._start_render()
+        self._notify(light=True)
+
+    def _flush_previews(self):
+        """Switching views: never show a preview that is behind the text."""
+        if self._preview_stale:
+            self._refresh_previews()
+
+    def preview_pending(self) -> bool:
+        return self._preview_stale
+
+    def undo(self):
+        if not self.is_editing():
+            self._key_hint()
+            return
+        try:
+            self.text.edit_undo()
+        except tk.TclError:                                     # nothing to undo
+            return
+        self._after_undo_redo()
+
+    def redo(self):
+        if not self.is_editing():
+            self._key_hint()
+            return
+        try:
+            self.text.edit_redo()
+        except tk.TclError:
+            return
+        self._after_undo_redo()
+
+    def _after_undo_redo(self):
+        self.text.see("insert")
+        self._on_edit()
+        self._on_modified()
+        self.schedule_gutter()
+
+    def _key_hint(self):
+        if self.state == READY:
+            self.app.flash(self.edit_block_reason() or "Undo and Redo work in the Plain view, where you edit.", 4000)
+
+    def cut(self):
+        if self.is_editing():
+            self.text.event_generate("<<Cut>>")
+        else:
+            self._key_hint()
+
+    def copy(self):
+        self.shown.event_generate("<<Copy>>")
+
+    def paste(self):
+        if self.is_editing():
+            self.text.event_generate("<<Paste>>")
+            self.text.see("insert")
+        else:
+            self._key_hint()
+
+    def select_all(self):
+        self._select_all()
+
+    def text_to_save(self) -> str:
+        """The whole text as it will be written, line breaks as \n (the file's own style is put back on save)."""
+        body = self.text.get("1.0", "end-1c")
+        return body + "\n" if self._ends_nl else body
+
+    def save_to(self, path: str, encoding: tuple | None = None):
+        """Write the text to `path`. Raises writer.SaveError / CannotEncode with a sentence for the user.
+
+        Keeps the file's encoding (BOM only if it had one) and line-ending style. `encoding` (label, codec)
+        overrides it, e.g. when you agree to switch a Windows-1252 file to UTF-8 to fit new characters.
+        """
+        info = self.info
+        label, codec = encoding or (info.encoding, info.codec)
+        nl = writer.newline_for(info.newline, info.newline_save)
+        text = self.text_to_save()
+        data = writer.encode_text(text, label, codec, nl)
+        stamp = writer.save_bytes(path, data)
+        new_path = os.path.abspath(path)
+        renamed = path_key(new_path) != self.key
+        self.path, self.key = new_path, path_key(new_path)
+        self.untitled = ""
+        info.path = new_path
+        info.encoding, info.codec = label, codec
+        info.mtime_ns, info.size = stamp
+        info.lossy = False
+        if "\n" in text:
+            info.newline = writer.newline_label(nl) if info.newline in ("none", "") else info.newline
+            info.newline_save = nl
+        info.lines = reader.count_lines(text)
+        self.stamp = stamp
+        self._changed_stamp = None
+        self._missing_noted = False
+        self.clear_banner("disk")
+        self.text.edit_separator()
+        self.text.edit_modified(False)
+        self._dirty_shown = False
+        if renamed:                                             # Save As: a new name can mean a new language
+            self.detected = H.detect_language(self.path, self.text.get("1.0", "80.0"))
+            self._cancel_hl()
+            self._src = None
+            self._hl_tags_stale = True
+            if self.rendered and not self.can_render():
+                self._leave_rendered()
+                self.syntax_on = True
+                self._apply_syntax_tags()
+            if self.syntax_on:
+                self._start_highlight()
+        self._notify()
+
     # ------------------------------------------------------------------ watching the file on disk
     def check_disk(self):
         """Called every couple of seconds for each tab. Shows a notice (never a pop-up) when the file changed."""
-        if self.closed or self.state not in (READY, BINARY) or self.stamp is None:
+        if self.closed or not self.path or self.state not in (READY, BINARY) or self.stamp is None:
             return
         try:
             st = os.stat(self.path)
@@ -1263,11 +1554,12 @@ class DocView(tk.Frame):
                 pass
 
     def _notify(self, light: bool = False):
-        if not self.closed:
+        if not self.closed and self.app._alive(self):
             self.app.on_doc_changed(self, light=light)
 
     def close(self):
         self.closed = True
+        self._tracking = False
         for name in list(self._afters):
             self._cancel(name)
         self._cancel_gutter_job()
@@ -1280,14 +1572,20 @@ class DocView(tk.Frame):
 
     # ------------------------------------------------------------------ for the tab bar and status bar
     def title(self) -> str:
+        if not self.path:
+            return self.untitled
         return os.path.basename(self.path) or self.path
 
     def status(self) -> dict:
         i = self.info
+        lines = 0
+        if i and self.state == READY:
+            lines = self.total_lines() if (self._edited or not self.path) else i.lines
         return {
-            "path": self.path,
+            "path": self.path or f"{self.untitled}  ·  not saved yet",
             "size": i.size if i else 0,
-            "lines": i.lines if i and self.state == READY else 0,
+            "lines": lines,
+            "dirty": self.dirty,
             "encoding": i.encoding if i and not i.binary else "",
             "newline": i.newline if i and not i.binary else "",
             "language": self.effective_language() if self.state == READY else "",

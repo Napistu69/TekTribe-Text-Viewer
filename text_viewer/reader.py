@@ -1,4 +1,4 @@
-"""Read a file for viewing. This module only ever opens files for reading ("rb"); it has no way to write.
+"""Read a file. This module only ever opens files for reading ("rb"); saving lives in writer.py.
 
 Everything here is plain Python (no Tk), so it is easy to test:
   * guess the text encoding (UTF-8 with or without BOM, UTF-16, UTF-32, then Windows-1252 / Latin-1)
@@ -48,6 +48,7 @@ class LoadedText:
     encoding: str = "UTF-8"
     codec: str = "utf-8"
     newline: str = "LF"               # LF, CRLF, CR, Mixed, or "none" when the file has a single line
+    newline_save: str = ""            # the most common ending ("\r\n", "\n", "\r"): what Save writes for Mixed
     size: int = 0                     # bytes on disk
     mtime_ns: int = 0
     lines: int = 0
@@ -55,6 +56,8 @@ class LoadedText:
     binary: bool = False
     binary_kind: str = ""
     notes: list = field(default_factory=list)
+    lossy: bool = False               # some bytes could not be read as text (shown as \ufffd); saving would replace them
+    editable: bool = True             # False when what is shown is not the whole file as it really is
 
     @property
     def stamp(self) -> tuple:
@@ -163,6 +166,15 @@ def line_ending_style(text: str):
     return style, text
 
 
+def dominant_newline(text: str) -> str:
+    """The most common line ending in raw text, as the characters themselves ('' when there is none)."""
+    crlf = text.count("\r\n")
+    cr = text.count("\r") - crlf
+    lf = text.count("\n") - crlf
+    best = max((crlf, "\r\n"), (lf, "\n"), (cr, "\r"))
+    return best[1] if best[0] else ""
+
+
 def count_lines(text: str) -> int:
     if not text:
         return 0
@@ -214,6 +226,7 @@ def load_file(path: str, max_bytes: int = MAX_LOAD_BYTES, force_text: bool = Fal
     out = LoadedText(path=path, size=size, mtime_ns=mtime_ns)
     partial = size > len(data)
     out.truncated = partial
+    out.editable = not partial
     if partial:
         out.notes.append(f"Only the first {len(data) // MB} MB of this {size // MB} MB file is shown.")
     if not data:
@@ -234,10 +247,17 @@ def load_file(path: str, max_bytes: int = MAX_LOAD_BYTES, force_text: bool = Fal
         text = data.decode("cp1252", errors="replace")
         text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "\u00b7", text)
         out.notes.append(f"This is {kind}; shown as text anyway, so most of it will look like noise.")
+        out.editable = False
     else:
         enc, skip = detect_encoding(data, partial)
         text = decode(data, enc, skip, partial)
     out.encoding, out.codec = enc
+    if "\ufffd" in text and not kind:
+        try:
+            data[skip:].decode(enc[1], errors="strict")
+        except UnicodeDecodeError:
+            out.lossy = True
+    out.newline_save = dominant_newline(text)
     out.newline, text = line_ending_style(text)
     out.text = text
     out.lines = count_lines(text)

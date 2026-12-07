@@ -2,14 +2,33 @@
 
 # TekTribe Text Viewer
 
-A free Windows app that **opens text files and lets you read them**, like Notepad, with three extras:
+A free Windows app that **opens, reads and edits text files**, like Notepad, with these extras:
 
 - **One click between three views.** The same file, shown **Plain**, with **Syntax** colours (code, Markdown, JSON, YAML, logs), or **Rendered**, which turns a Markdown file into a proper page with real headings, lists, tables and code boxes.
 - **Tabs.** Open as many files as you like, each in its own tab.
 
-Version **0.1.0**. MIT licensed.
+Version **0.2.0**. MIT licensed.
 
-**It only ever reads.** It cannot change, save over, rename or delete the files you open. Editing is not in this version (it is planned for 0.2.0). A test checks that your files are byte-for-byte the same, with the same modified time, after use.
+**A file only changes when you press Save.** Opening, reading, switching views, finding and copying never touch it. A test checks that your files are byte-for-byte the same, with the same modified time, until you save.
+
+## Editing (new in 0.2.0)
+
+![Typing in the Plain view of a Markdown file, with the unsaved-changes mark](docs/ui-dark-editing.png)
+
+- **You type in the Plain view**, just like Notepad. **Syntax** and **Rendered** are read-only previews of what you typed: they catch up a moment (about a third of a second) after you stop typing, so even big files stay smooth. If you type while a preview is showing, the status bar tells you to click **Plain**.
+- **File ▾** menu: **New** (`Ctrl+N`), **Open…** (`Ctrl+O`), **Save** (`Ctrl+S`), **Save as…** (`Ctrl+Shift+S`), Reload, Close tab, Exit. There is also a **Save** button in the top bar, and Save / Save as… when you right-click a tab.
+- **Edit ▾** menu: **Undo** (`Ctrl+Z`), **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`), **Cut** (`Ctrl+X`), **Copy** (`Ctrl+C`), **Paste** (`Ctrl+V`), **Select all** (`Ctrl+A`), plus Find and Go to line. Undo has no limit, and undo still works after you save.
+- **Tabs, like Notepad++.** **New** opens an empty *Untitled* tab; **Open** adds a tab (an empty, untouched *Untitled* tab makes way for the file). The first save of a new file asks for a name; a file name ending such as `.py` or `.md` then brings its colours and the Rendered view.
+- **Unsaved changes** show as **●** on the tab and in the window title, and *Unsaved changes* in the status bar. Undo back to what was saved and the mark goes away.
+- **Nothing is lost by accident.** Closing a tab or the window with unsaved changes asks **Save / Don't save / Cancel** (Cancel keeps everything open). Reloading an edited file asks first. Save with no changes does nothing at all.
+- **Save keeps your file's format:** the same encoding (UTF-8, UTF-16, Windows-1252…), a byte-order mark only if the file had one, the same line endings (CRLF stays CRLF), and the line break at the end if there was one. A file with mixed line endings is saved with its most common one; a brand-new file is UTF-8 with Windows line endings.
+- **Safe saving.** The app writes a temporary file in the same folder and then swaps it into place, so a crash or a full disk never leaves a half-written file. A file marked read-only is never overwritten (use **Save as…**). If you type a character the file's encoding can't hold (for example an emoji in a Windows-1252 file), it offers to save as UTF-8 instead.
+- **Not editable:** a very big file that is only partly loaded, and a binary file you chose to show as text. Saving those would damage them, so the app explains and refuses.
+
+![The Rendered preview after the edit](docs/ui-dark-editing-rendered.png)
+![Closing an edited tab asks Save, Don't save or Cancel](docs/ui-dark-unsaved.png)
+![File menu](docs/ui-dark-file-menu.png)
+![Edit menu](docs/ui-dark-edit-menu.png)
 
 ![Syntax view of a Python file, five tabs open](docs/ui-dark-syntax.png)
 
@@ -35,7 +54,7 @@ python app.py
 ## Use it
 
 1. **Open files.** Press `Ctrl+O` or click **Open…**. You can pick several files at once; each gets a tab. You can also drag files onto the window, or right-click a file in Windows, choose *Open with*, and pick the exe (the file opens in a tab). **Recent ▾** lists the last files you opened.
-2. **Switch the view.** Click **Plain**, **Syntax** or **Rendered**. `Ctrl+Shift+S` flips between Plain and Syntax; `Ctrl+Shift+R` goes into Rendered and back out again. Each tab remembers its own choice. In Settings you choose which view files start in, with a separate choice for Markdown files.
+2. **Switch the view.** Click **Plain**, **Syntax** or **Rendered**. `Ctrl+Shift+H` flips between Plain and Syntax (it was `Ctrl+Shift+S` in 0.1.0; that is now Save as); `Ctrl+Shift+R` goes into Rendered and back out again. Each tab remembers its own choice. In Settings you choose which view files start in, with a separate choice for Markdown files.
 3. **Language.** The app guesses the language from the file name, and from the first lines if the name says nothing (for example a log saved as `.txt`). To override it, use the **Language** box: it lists the common ones first, then every language the colouring library knows.
 4. **Move between tabs.** Click a tab, press `Ctrl+Tab` (next) or `Ctrl+Shift+Tab` (previous), or use the **▾** at the right end to list them all. Close a tab with its **✕**, a middle click, or `Ctrl+W`. `Ctrl+Shift+T` brings back the last one you closed. Opening a file that is already open just takes you to its tab.
 5. **Find.** `Ctrl+F` opens the find bar. It jumps as you type and shows "3 of 17". `Enter` or `F3` goes to the next match, `Shift+Enter` or `Shift+F3` to the previous one. **Match case** is optional. `Esc` closes the bar.
@@ -63,7 +82,7 @@ What you get:
 
 How it behaves:
 - **Which files:** Rendered is for `.md`, `.markdown` and `.mdown` files. For any other file the **Rendered** button is greyed out, and clicking it tells you why. It deliberately does not guess: a `.txt` file full of `*` and `#` would be mangled. If you do have a Markdown file with another name, set **Language** to **Markdown** and Rendered turns on.
-- **Still read-only.** The page is a read-only view of the file; **Copy** copies the selected words, or the Markdown text if nothing is selected.
+- **A read-only preview.** You edit in Plain; the page follows your edits. **Copy** copies the selected words, or the Markdown text if nothing is selected.
 - **Find** (`Ctrl+F`) works on the page, and **zoom** (`Ctrl +/-`), your **fonts** and all the **colour themes** apply to it. Headings, links and code colours are checked so they stay readable on every theme.
 - **No line numbers and no Go to line** on the page (the lines of a page are not the lines of the file). Switch to Plain or Syntax for those; the app keeps roughly the same place when you switch.
 - **Big files** follow the same limit as Syntax colours (5 MB by default). A bigger Markdown file opens Plain with a notice; click **Rendered** (or **Render it anyway**) and it builds in the background while you keep scrolling.
@@ -71,7 +90,7 @@ How it behaves:
 
 ![A log file with coloured dates and levels, and the find bar](docs/ui-dark-find.png)
 
-Keyboard: `Ctrl+O` open · `Ctrl+W` close tab · `Ctrl+Tab` next tab · `Ctrl+Shift+T` reopen closed tab · `Ctrl+Shift+S` plain/syntax · `Ctrl+Shift+R` rendered · `Ctrl+F` find · `F3` next match · `Ctrl+G` go to line · `Ctrl +/-/0` text size · `F5` or `Ctrl+R` reload · `Alt+Z` wrap · `Ctrl+,` Settings · `F1` About.
+Keyboard: `Ctrl+N` new · `Ctrl+O` open · `Ctrl+S` save · `Ctrl+Shift+S` save as · `Ctrl+Z` / `Ctrl+Y` undo / redo · `Ctrl+X` / `Ctrl+C` / `Ctrl+V` cut / copy / paste · `Ctrl+A` select all · `Ctrl+W` close tab · `Ctrl+Tab` next tab · `Ctrl+Shift+T` reopen closed tab · `Ctrl+Shift+H` plain/syntax · `Ctrl+Shift+R` rendered · `Ctrl+F` find · `F3` next match · `Ctrl+G` go to line · `Ctrl +/-/0` text size · `F5` or `Ctrl+R` reload · `Alt+Z` wrap · `Ctrl+,` Settings · `F1` About.
 
 ### Big files
 - A **50 MB log (600,000 lines) opens in about a second** on the build machine, and the window stays responsive while it loads.
@@ -112,7 +131,8 @@ Open **Settings** (or press `Ctrl+,`). Changes show live in the preview. **Apply
 - Settings, the recent list and the open-tabs list are saved in `%APPDATA%\TekTribe\TextViewer\config.json` (not beside the exe, so nothing is written to your TekTribe folder). Delete it to start fresh.
 
 ## Not in this version
-- **Editing and saving** (planned for 0.2.0). Today it is a viewer only, by design.
+- **Find and replace**, and editing straight in the Syntax view. You type in Plain for now.
+- **Unsaved new tabs are not kept** when you close the app (it asks first). Only saved files come back next time.
 - **One window only per launch.** Opening another file from Windows starts a second window rather than adding a tab to the first.
 - **Drag and drop** needs the optional `tkinterdnd2` package. It is included in the exe, and if it is missing the app still works; use **Open…** instead.
 
@@ -132,12 +152,15 @@ The version lives in one place, `APP_VERSION` in `text_viewer/__init__.py`. The 
 ## Layout
 ```
 app.py                         entry point (files to open; --diagnose [report.json])
-text_viewer/                   reader.py (read-only file loading, encodings, binary check), highlight.py (languages,
+text_viewer/                   reader.py (file loading, encodings, binary check), writer.py (Save: encoding, BOM,
+                               line endings, temp-file swap; the only module that writes your files), highlight.py (languages,
                                colours, log lexer), render.py (Markdown to styled pieces for the Rendered view),
                                docview.py (one tab: text, line numbers, formatted page, find, notices),
-                               gui.py (window, tabs, bars), dialogs.py (Settings, About, Go to line), widgets.py,
+                               gui.py (window, tabs, bars, File and Edit menus), dialogs.py (Settings, About, Go to line,
+                               Save changes?), widgets.py,
                                theme.py, scaling.py, settings.py, updates.py, config.py
-tests/                         test_core.py, test_render.py, test_gui.py, fixtures.py (invented sample files)
+tests/                         test_core.py, test_render.py, test_gui.py, test_editing.py, test_writer.py,
+                               fixtures.py (invented sample files)
 tools/                         make_icon.py (SVG to PNG and .ico), capture_preview.py (screenshots), version_info.py
 assets/                        icon.svg (hand-drawn logo), icon.png, icon.ico, png/ (all sizes)
 tektribe_text_viewer.spec      PyInstaller one-file, windowed, no UPX

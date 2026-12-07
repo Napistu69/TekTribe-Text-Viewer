@@ -3,6 +3,7 @@
 Needs a display. On Linux:
     xvfb-run -a -s '-screen 0 1400x900x24'  python tools/capture_preview.py OUTDIR
     xvfb-run -a -s '-screen 0 3840x2160x24' python tools/capture_preview.py OUTDIR --4k
+Add --editor to take only the 0.2.0 editor shots.
 """
 import os
 import sys
@@ -132,7 +133,73 @@ def shoot(outdir, big=False):
         app.on_close()
 
 
+def grab_menu(root, menu, button, path):
+    """Pop a header menu open under its button and photograph the window with the menu showing."""
+    menu.post(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+    for _ in range(10):
+        root.update()
+    root.after(150)
+    root.update()
+    mx, my = menu.winfo_rootx(), menu.winfo_rooty()
+    x, y = root.winfo_rootx(), root.winfo_rooty()
+    w = max(root.winfo_width(), mx + menu.winfo_width() - x)
+    h = max(root.winfo_height(), my + menu.winfo_height() - y)
+    ImageGrab.grab(bbox=(x, y, x + w, y + h), xdisplay=os.environ.get("DISPLAY")).save(path, optimize=True)
+    print("saved", path, f"{w}x{h}")
+    menu.unpost()
+    root.update()
+
+
+def shoot_editor(outdir, big=False):
+    """0.2.0 editor shots: File and Edit menus, the unsaved mark, typing in Plain with the Rendered preview caught up."""
+    os.makedirs(outdir, exist_ok=True)
+    samples = fixtures.build(os.path.join(tempfile.gettempdir(), "sample-files", "garden-notes-edit"))
+    scale = 0 if big else 100
+    geometry = "2400x1400+30+30" if big else "1180x760+30+30"
+    root, app = make_app(samples, "emerald", scale, geometry, tabs=["notes.md", "garden.py"], markdown_view="plain",
+                         default_view="plain")
+    select(app, "notes.md")
+    d = app.active
+    d.text.mark_set("insert", "3.0")
+    d.text.insert("insert", "Edited today: the beans go in after the last frost.\n\n")
+    d.text.mark_set("insert", "5.0")
+    d.text.see("insert")
+    d.text.focus_force()
+    app.wait_idle(30)                                          # line numbers catch up with the new lines
+    for _ in range(5):
+        root.update()
+    if big:
+        grab(root, os.path.join(outdir, "4k-dark-editing.png"))
+        app.on_close = lambda: None
+        root.destroy()
+        return
+    grab(root, os.path.join(outdir, "ui-dark-editing.png"))
+    from text_viewer.dialogs import SaveChangesDialog
+    dlg = SaveChangesDialog(app, d.title())                    # what closing an edited tab asks
+    for _ in range(10):
+        root.update()
+    root.after(150)
+    root.update()
+    grab(root, os.path.join(outdir, "ui-dark-unsaved.png"))
+    dlg.done("cancel")
+    root.update()
+    app.set_view("rendered")
+    app.wait_idle(30)
+    for _ in range(10):
+        root.update()
+    grab(root, os.path.join(outdir, "ui-dark-editing-rendered.png"))
+    app.set_view(False)
+    root.update()
+    grab_menu(root, app.build_file_menu(), app.btn_file, os.path.join(outdir, "ui-dark-file-menu.png"))
+    grab_menu(root, app.build_edit_menu(), app.btn_edit, os.path.join(outdir, "ui-dark-edit-menu.png"))
+    root.destroy()
+
+
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "screenshots")
     scaling.make_dpi_aware()
-    shoot(out, big="--4k" in sys.argv)
+    if "--editor" in sys.argv:
+        shoot_editor(out, big="--4k" in sys.argv)
+    else:
+        shoot(out, big="--4k" in sys.argv)
+        shoot_editor(out, big="--4k" in sys.argv)
