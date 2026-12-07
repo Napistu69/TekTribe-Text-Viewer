@@ -13,9 +13,9 @@ Version **0.2.0**. MIT licensed.
 
 ## Editing (new in 0.2.0)
 
-![Typing in the Plain view of a Markdown file, with the unsaved-changes mark](docs/ui-dark-editing.png)
+![Typing in the Syntax view of a Markdown file, with the unsaved-changes mark](docs/ui-dark-editing.png)
 
-- **You type in the Plain view**, just like Notepad. **Syntax** and **Rendered** are read-only previews of what you typed: they catch up a moment (about a third of a second) after you stop typing, so even big files stay smooth. If you type while a preview is showing, the status bar tells you to click **Plain**.
+- **You type in the Plain or the Syntax view**, just like Notepad. They are two looks of the same text: switch any time and your edits, Undo history and unsaved mark come along. In Syntax the colours catch up a moment (about a third of a second) after you stop typing, so even big files stay smooth. **Rendered** is a read-only preview; if you type there, the status bar tells you to click **Plain** or **Syntax**.
 - **File ▾** menu: **New** (`Ctrl+N`), **Open…** (`Ctrl+O`), **Save** (`Ctrl+S`), **Save as…** (`Ctrl+Shift+S`), Reload, Close tab, Exit. There is also a **Save** button in the top bar, and Save / Save as… when you right-click a tab.
 - **Edit ▾** menu: **Undo** (`Ctrl+Z`), **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`), **Cut** (`Ctrl+X`), **Copy** (`Ctrl+C`), **Paste** (`Ctrl+V`), **Select all** (`Ctrl+A`), plus Find and Go to line. Undo has no limit, and undo still works after you save.
 - **Tabs, like Notepad++.** **New** opens an empty *Untitled* tab; **Open** adds a tab (an empty, untouched *Untitled* tab makes way for the file). The first save of a new file asks for a name; a file name ending such as `.py` or `.md` then brings its colours and the Rendered view.
@@ -82,7 +82,7 @@ What you get:
 
 How it behaves:
 - **Which files:** Rendered is for `.md`, `.markdown` and `.mdown` files. For any other file the **Rendered** button is greyed out, and clicking it tells you why. It deliberately does not guess: a `.txt` file full of `*` and `#` would be mangled. If you do have a Markdown file with another name, set **Language** to **Markdown** and Rendered turns on.
-- **A read-only preview.** You edit in Plain; the page follows your edits. **Copy** copies the selected words, or the Markdown text if nothing is selected.
+- **A read-only preview.** You edit in Plain or Syntax; the page follows your edits. **Copy** copies the selected words, or the Markdown text if nothing is selected.
 - **Find** (`Ctrl+F`) works on the page, and **zoom** (`Ctrl +/-`), your **fonts** and all the **colour themes** apply to it. Headings, links and code colours are checked so they stay readable on every theme.
 - **No line numbers and no Go to line** on the page (the lines of a page are not the lines of the file). Switch to Plain or Syntax for those; the app keeps roughly the same place when you switch.
 - **Big files** follow the same limit as Syntax colours (5 MB by default). A bigger Markdown file opens Plain with a notice; click **Rendered** (or **Render it anyway**) and it builds in the background while you keep scrolling.
@@ -131,7 +131,7 @@ Open **Settings** (or press `Ctrl+,`). Changes show live in the preview. **Apply
 - Settings, the recent list and the open-tabs list are saved in `%APPDATA%\TekTribe\TextViewer\config.json` (not beside the exe, so nothing is written to your TekTribe folder). Delete it to start fresh.
 
 ## Not in this version
-- **Find and replace**, and editing straight in the Syntax view. You type in Plain for now.
+- **Find and replace** (Find works; Replace is not there yet).
 - **Unsaved new tabs are not kept** when you close the app (it asks first). Only saved files come back next time.
 - **One window only per launch.** Opening another file from Windows starts a second window rather than adding a tab to the first.
 - **Drag and drop** needs the optional `tkinterdnd2` package. It is included in the exe, and if it is missing the app still works; use **Open…** instead.

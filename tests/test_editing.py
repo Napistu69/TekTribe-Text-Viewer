@@ -1,5 +1,5 @@
-"""Editing (0.2.0): typing in Plain, New / Open / Save / Save As, undo and redo, unsaved-changes prompts,
-and the Syntax / Rendered previews catching up a moment after you stop typing.
+"""Editing (0.2.0): typing in Plain or Syntax (one shared document), New / Open / Save / Save As, undo and redo,
+unsaved-changes prompts, colours and the Rendered preview catching up a moment after you stop typing.
 
 Same rules as test_gui.py: needs a display (xvfb-run -a on Linux), invented files in a temp folder only, and
 every question the app would ask is answered by the test, so nothing blocks.
@@ -58,12 +58,13 @@ class EditCase(GuiCase):
 
 
 class TypingTests(EditCase):
-    def test_plain_view_is_editable_and_the_previews_are_read_only(self):
+    def test_plain_and_syntax_are_editable_and_rendered_is_read_only(self):
         app, d = self.edit_app(["garden.py"])
         self.assertTrue(d.is_editing())
         self.assertEqual(str(d.text.cget("state")), "normal")
         app.set_view(True)
-        self.assertEqual(str(d.text.cget("state")), "disabled")
+        self.assertTrue(d.is_editing())
+        self.assertEqual(str(d.text.cget("state")), "normal")
         app.set_view(False)
         self.assertEqual(str(d.text.cget("state")), "normal")
         md = app.open_paths([self.path("readme.md")])
@@ -82,13 +83,18 @@ class TypingTests(EditCase):
         self.assertEqual(self.body(d), "helloabc")
         self.assertEqual(snapshot(path), before)
 
-    def test_typing_in_the_syntax_preview_does_nothing_and_says_how_to_edit(self):
-        app, d = self.edit_app(["garden.py"], default_view="syntax")
+    def test_typing_in_the_rendered_preview_does_nothing_and_says_how_to_edit(self):
+        app, d = self.edit_app(["notes.md"], markdown_view="rendered")
+        self.assertEqual(d.view_name(), "rendered")
         before = self.body(d)
-        self.type_text(d, "zz")
+        d.rtext.focus_force()
+        self.root.update()
+        d.rtext.event_generate("<KeyPress>", keysym="z")
+        d.text.event_generate("<KeyPress>", keysym="z")
+        self.root.update()
         self.assertEqual(self.body(d), before)
         self.assertFalse(d.dirty)
-        self.assertIn("Plain", app.status_msg)
+        self.assertIn("Plain or Syntax", app.status_msg)
 
     def test_ctrl_o_and_other_app_keys_never_type_into_the_file(self):
         app, d = self.edit_app(["plain.txt"])
@@ -118,6 +124,128 @@ class TypingTests(EditCase):
         self.pump(80)
         self.assertTrue(d.gutter_ready())
         self.assertEqual(d._gutter_numbers()[-1], "2")
+
+
+class SyntaxEditingTests(EditCase):
+    """Plain and Syntax are two looks of one document: same text, one undo history, one dirty flag."""
+
+    def syn_app(self, data=b"x = 1\n", name="s.py"):
+        path = self.put(name, data)
+        app, d = self.edit_app([path], default_view="syntax")
+        self.assertEqual(d.view_name(), "syntax")
+        return app, d, path
+
+    def test_typing_in_syntax_updates_the_document(self):
+        app, d, path = self.syn_app()
+        d.text.mark_set("insert", "1.0")
+        self.type_text(d, "abc")
+        self.assertEqual(self.body(d), "abcx = 1")
+        self.assertTrue(d.dirty)
+        self.assertEqual(self.read(path), b"x = 1\n")
+
+    def test_an_edit_in_syntax_shows_in_plain_and_the_other_way_round(self):
+        app, d, _ = self.syn_app()
+        d.text.insert("end", "\ny = 2")
+        app.set_view(False)                                             # straight away, no pause
+        self.assertEqual(self.body(d), "x = 1\ny = 2")
+        d.text.insert("end", "\nz = 3")
+        app.set_view(True)
+        self.assertEqual(self.body(d), "x = 1\ny = 2\nz = 3")
+        self.assertTrue(app.wait_idle(10))
+        self.assertIn("3", tagged(d.text, "syn_num"))                   # and the new line is coloured
+
+    def test_undo_and_redo_span_both_views(self):
+        app, d, _ = self.syn_app()
+        d.text.insert("end", "\nfrom_syntax = 1")
+        d.text.edit_separator()
+        app.set_view(False)
+        d.text.insert("end", "\nfrom_plain = 2")
+        d.text.edit_separator()
+        app.set_view(True)
+        d.undo()                                                        # the Plain edit, undone from Syntax
+        self.assertEqual(self.body(d), "x = 1\nfrom_syntax = 1")
+        app.set_view(False)
+        d.undo()                                                        # the Syntax edit, undone from Plain
+        self.assertEqual(self.body(d), "x = 1")
+        self.assertFalse(d.dirty)
+        app.set_view(True)
+        d.redo()
+        d.redo()
+        self.assertEqual(self.body(d), "x = 1\nfrom_syntax = 1\nfrom_plain = 2")
+        self.assertTrue(d.dirty)
+
+    def test_dirty_flag_and_save_behave_the_same_from_syntax(self):
+        app, d, path = self.syn_app(b"a = 1\r\n", "crlf.py")
+        d.text.insert("end", "\nb = 2")
+        self.pump(20)
+        self.assertTrue(app.root.title().startswith(DIRTY_MARK))
+        self.key(app, "<Control-s>")
+        self.assertFalse(d.dirty)
+        self.assertEqual(self.read(path), b"a = 1\r\nb = 2\r\n")
+        self.assertEqual(d.view_name(), "syntax")
+        d.text.insert("end", "\n")
+        new = os.path.join(self.tmp, "renamed.py")
+        app.ask_save_as = lambda doc: new
+        self.key(app, "<Control-Shift-S>")
+        self.assertEqual(d.path, new)
+        self.assertEqual(self.read(new), b"a = 1\r\nb = 2\r\n\r\n")
+
+    def test_colours_catch_up_after_a_pause_without_going_blank(self):
+        app, d, _ = self.syn_app(b"x = 1\n")
+        self.assertIn("1", tagged(d.text, "syn_num"))
+        d.text.insert("end", "\ndef grow(): pass")
+        self.assertTrue(d.preview_pending())
+        self.assertNotIn("def", tagged(d.text, "syn_kw"))               # not recoloured on the keystroke
+        self.assertIn("1", tagged(d.text, "syn_num"))                   # old colours stay meanwhile
+        self.pump(docview.PREVIEW_MS + 150)
+        self.assertTrue(app.wait_idle(10))
+        self.assertIn("def", tagged(d.text, "syn_kw"))
+        self.assertIn("1", tagged(d.text, "syn_num"))
+
+    def test_edited_code_loses_its_old_colours(self):
+        app, d, _ = self.syn_app(b"import os\nx = 1\n")
+        self.assertIn("import", tagged(d.text, "syn_kw"))
+        d.text.insert("1.2", "X")                                       # "imXport" is no keyword, but Tk lends
+        self.assertIn("imXport", tagged(d.text, "syn_kw"))              # it the old colour until the recolour
+        self.pump(docview.PREVIEW_MS + 150)
+        self.assertTrue(app.wait_idle(10))
+        self.assertEqual(tagged(d.text, "syn_kw"), [])
+
+    def test_save_as_a_name_without_colours_clears_them(self):
+        app, d, _ = self.syn_app(b"import os\n")
+        d.text.insert("end", "\n")
+        app.ask_save_as = lambda doc: os.path.join(self.tmp, "now-plain.txt")
+        self.assertTrue(app.save_as_active())
+        self.assertTrue(app.wait_idle(10))
+        self.assertEqual(tagged(d.text, "syn_kw"), [])
+
+    def test_typing_in_syntax_in_a_big_coloured_file_stays_quick(self):
+        rows = b"".join(b'def f%d(x):\n    return x + %d  # note\n' % (i, i) for i in range(60_000))   # ~2.4 MB
+        path = self.put("big-syntax.py", rows)
+        app, d = self.edit_app([path], default_view="syntax")
+        self.assertTrue(app.wait_idle(60))
+        self.assertEqual(d.view_name(), "syntax")
+        worst = 0.0
+        d.text.focus_force()
+        for i in range(20):
+            d.text.mark_set("insert", f"{500 + i}.0")
+            t0 = time.perf_counter()
+            d.text.insert("insert", "x")
+            self.root.update()
+            worst = max(worst, time.perf_counter() - t0)
+        self.pump(docview.PREVIEW_MS + 50)
+        longest = 0.0                                                    # the recolour runs in small steps
+        end = time.time() + 30
+        while not d.highlight_idle() and time.time() < end:
+            n, took = self.one_event()
+            longest = max(longest, took)
+            if not n:
+                time.sleep(0.002)
+        self.assertTrue(d.highlight_idle())
+        self.assertLess(worst, 0.1, f"a key took {worst * 1000:.0f} ms")
+        self.assertLess(longest, 0.25, f"a recolouring step took {longest * 1000:.0f} ms")
+        self.assertIn("return", tagged(d.text, "syn_kw"))
+        print(f"\n  ~2.4 MB Syntax edit: worst key {worst * 1000:.1f} ms, longest recolour step {longest * 1000:.1f} ms")
 
 
 class DirtyTests(EditCase):
@@ -399,10 +527,11 @@ class UndoRedoTests(EditCase):
         self.pump(20)
         self.assertFalse(d.dirty)
 
-    def test_undo_does_nothing_in_a_preview(self):
-        app, d = self.edit_app(["plain.txt"])
+    def test_undo_does_nothing_in_the_rendered_preview(self):
+        path = self.put("u.md", b"# Hi\n")
+        app, d = self.edit_app([path], markdown_view="plain")
         d.text.insert("1.0", "X")
-        app.set_view(True)
+        app.set_view("rendered")
         d.undo()
         self.assertTrue(self.body(d).startswith("X"))
         app.set_view(False)
@@ -446,9 +575,15 @@ class UndoRedoTests(EditCase):
             self.assertEqual(e[label], (acc, "normal"))
         app.set_view(True)
         e = entries(app.build_edit_menu())
-        self.assertEqual(e["Undo"][1], "disabled")                     # previews are read-only
+        self.assertEqual(e["Undo"][1], "normal")                       # Syntax is editable too
+        md = app.open_paths([self.path("readme.md")])
+        app.set_view("rendered")
+        app.wait_idle(10)
+        e = entries(app.build_edit_menu())
+        self.assertEqual(e["Undo"][1], "disabled")                     # the Rendered preview is read-only
         self.assertEqual(e["Copy"][1], "normal")
-        self.assertTrue(any("Plain" in k for k in e))
+        self.assertTrue(any("Plain or Syntax" in k for k in e))
+        app.select(d)
         # the menu commands really run
         app.set_view(False)
         m = app.build_edit_menu()

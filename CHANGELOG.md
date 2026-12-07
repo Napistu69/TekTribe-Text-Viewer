@@ -6,8 +6,11 @@ All notable changes to TekTribe Text Viewer. Versions follow [semantic versionin
 The viewer becomes a light, Notepad-style editor. A file still only changes when you press Save.
 
 ### Added
-- **Editing in the Plain view.** Syntax and Rendered stay read-only previews and catch up about 300 ms after you stop
-  typing (only the preview on screen rebuilds, so big files stay quick; switching views never shows an old preview).
+- **Editing in the Plain and the Syntax view.** Both show one shared document: same text, one Undo history, one
+  unsaved mark, and Save works the same from either. Syntax colours catch up about 300 ms after you stop typing, in
+  small steps that never hold up the keyboard, swapping old colours for new so nothing flashes uncoloured.
+- **Rendered** stays a read-only preview that catches up the same way (only the preview on screen rebuilds, so big
+  files stay quick; switching views never shows an old preview). Typing there says to click Plain or Syntax.
 - **File ▾ menu**: New (`Ctrl+N`, an *Untitled* tab), Open (`Ctrl+O`), Save (`Ctrl+S`), Save as (`Ctrl+Shift+S`),
   Reload, Close tab, Exit. A Save button in the top bar; Save / Save as on the tab's right-click menu.
 - **Edit ▾ menu**: Undo (`Ctrl+Z`), Redo (`Ctrl+Y`, `Ctrl+Shift+Z`), Cut, Copy, Paste, Select all, Find, Go to line.

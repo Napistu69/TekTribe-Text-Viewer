@@ -1,8 +1,10 @@
 """One open file (or a new, unsaved one): a text area with line numbers, a notice bar, colouring and find.
 
 It reads on a helper thread, fills the text area in small slices so the window stays responsive for big files,
-and colours the text in the background. You type in the Plain view; Syntax and Rendered are read-only previews
-that catch up a moment after you stop typing. The file on disk only changes when you Save (see writer.py).
+and colours the text in the background. Plain and Syntax are the same text area (Syntax only switches the colour
+tags on), so you type in either and it is one document with one undo history. After a pause in typing the colours
+are redone a slice at a time, replacing the old ones as they go (no flash of uncoloured text). Rendered is a read-only
+preview that also catches up after the pause. The file on disk only changes when you Save (see writer.py).
 """
 from __future__ import annotations
 
@@ -106,6 +108,8 @@ class DocView(tk.Frame):
         self._edited = False                    # changed since it was read (line count etc. come from the text area)
         self._preview_stale = False             # an edit has not reached the Syntax / Rendered previews yet
         self._hl_tags_stale = False             # colour tags belong to older text: clear them before colouring again
+        self._hl_replace = False                # this colouring run replaces older colours as it goes
+        self._hl_cleared = 0                    # ... and has replaced them up to this character
         self._lossy_ok = False                  # you agreed once to save a file whose unreadable bytes became \ufffd
         self._build()
         self.restyle()
@@ -165,6 +169,7 @@ class DocView(tk.Frame):
             self.rtext.bind(seq, lambda e, d=d: self._zoom_wheel(e, d))
         r = self.rtext
         r.bind("<Button-1>", self._click, add="+")
+        r.bind("<Key>", self._key_in_preview, add="+")
         r.bind("<Control-a>", self._select_all)
         r.bind("<Control-A>", self._select_all)
         r.bind("<Configure>", lambda e: self._r_resized(), add="+")
@@ -550,17 +555,20 @@ class DocView(tk.Frame):
     def _start_highlight(self):
         if self._hl_done or self.state != READY:
             return
-        if self._hl_tags_stale:                         # the text was edited since these colours were made
-            self._hl_tags_stale = False
-            self._reset_highlight()
         if self._hl_gen is not None:                    # paused earlier: carry on
             self._later("hl", 1, self._hl_tick)
             return
         lexer = H.lexer_for_language(self.effective_language())
         if lexer is None:
+            if self._hl_tags_stale:                     # e.g. saved under a name with no colours: drop the old ones
+                self._reset_highlight()
+            self._hl_tags_stale = False
             self._hl_done = True
             self._src = None
             return
+        self._hl_replace = self._hl_tags_stale          # edited: swap old colours for new ones slice by slice
+        self._hl_tags_stale = False
+        self._hl_cleared = 0
         if self._src is None:
             src = self.text.get("1.0", "end-1c")
         else:
@@ -597,6 +605,13 @@ class DocView(tk.Frame):
                 if n % 64 == 0 and time.perf_counter() - t0 > HL_BUDGET:
                     break
         finally:
+            if self._hl_replace:           # drop the old colours over the stretch just redone
+                upto = "end" if finished else at(last_end)
+                if finished or last_end > self._hl_cleared:
+                    start = at(self._hl_cleared)
+                    for tag in H.TAG_NAMES:
+                        self.text.tag_remove(H.SYN_PREFIX + tag, start, upto)
+                    self._hl_cleared = last_end
             for name, idx in batch.items():
                 for i in range(0, len(idx), 4000):
                     self.text.tag_add(name, *idx[i:i + 4000])
@@ -1302,8 +1317,8 @@ class DocView(tk.Frame):
         return ""
 
     def is_editing(self) -> bool:
-        """True when you can type right now: an editable file in the Plain view."""
-        return self.can_edit() and not self.syntax_on and not self.rendered
+        """True when you can type right now: an editable file in the Plain or Syntax view (not Rendered)."""
+        return self.can_edit() and not self.rendered
 
     @property
     def dirty(self) -> bool:
@@ -1347,7 +1362,7 @@ class DocView(tk.Frame):
             self._notify()
 
     def _sync_edit_state(self):
-        """Typing works in the Plain view only; Syntax and Rendered are read-only previews."""
+        """Typing works in Plain and Syntax (one shared text area); Rendered is a read-only preview."""
         if self.state != READY or self.closed:
             return
         want = "normal" if self.is_editing() else "disabled"
@@ -1364,6 +1379,7 @@ class DocView(tk.Frame):
         self._edited = True
         self._preview_stale = True
         self._find_starts = []
+        self._cancel("hl")                                      # colouring in progress is for the old text: hold it
         self._later("preview", PREVIEW_MS, self._refresh_previews)
         self.schedule_gutter()                                  # new or removed lines renumber at once
         self._notify(light=True)
@@ -1384,7 +1400,7 @@ class DocView(tk.Frame):
         if event.state & 0x4:                                   # Ctrl held: a shortcut, not typing
             return
         reason = self.edit_block_reason()
-        self.app.flash(reason or "This is a read-only preview. Click Plain (Ctrl+Shift+H from Syntax) to edit.", 5000)
+        self.app.flash(reason or "The Rendered page is a read-only preview. Click Plain or Syntax to edit.", 5000)
 
     def _refresh_previews(self):
         """Bring the previews up to date with the edited text. The one on screen rebuilds now; a hidden one
@@ -1446,7 +1462,7 @@ class DocView(tk.Frame):
 
     def _key_hint(self):
         if self.state == READY:
-            self.app.flash(self.edit_block_reason() or "Undo and Redo work in the Plain view, where you edit.", 4000)
+            self.app.flash(self.edit_block_reason() or "Undo and Redo work in the Plain and Syntax views, where you edit.", 4000)
 
     def cut(self):
         if self.is_editing():

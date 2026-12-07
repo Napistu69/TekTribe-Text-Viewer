@@ -151,13 +151,13 @@ def grab_menu(root, menu, button, path):
 
 
 def shoot_editor(outdir, big=False):
-    """0.2.0 editor shots: File and Edit menus, the unsaved mark, typing in Plain with the Rendered preview caught up."""
+    """0.2.0 editor shots: File and Edit menus, the unsaved mark, typing in Syntax (colours caught up) and the Rendered preview."""
     os.makedirs(outdir, exist_ok=True)
     samples = fixtures.build(os.path.join(tempfile.gettempdir(), "sample-files", "garden-notes-edit"))
     scale = 0 if big else 100
     geometry = "2400x1400+30+30" if big else "1180x760+30+30"
-    root, app = make_app(samples, "emerald", scale, geometry, tabs=["notes.md", "garden.py"], markdown_view="plain",
-                         default_view="plain")
+    root, app = make_app(samples, "emerald", scale, geometry, tabs=["notes.md", "garden.py"], markdown_view="syntax",
+                         default_view="syntax")
     select(app, "notes.md")
     d = app.active
     d.text.mark_set("insert", "3.0")
@@ -165,7 +165,7 @@ def shoot_editor(outdir, big=False):
     d.text.mark_set("insert", "5.0")
     d.text.see("insert")
     d.text.focus_force()
-    app.wait_idle(30)                                          # line numbers catch up with the new lines
+    app.wait_idle(30)                                          # line numbers and colours catch up
     for _ in range(5):
         root.update()
     if big:
@@ -188,7 +188,7 @@ def shoot_editor(outdir, big=False):
     for _ in range(10):
         root.update()
     grab(root, os.path.join(outdir, "ui-dark-editing-rendered.png"))
-    app.set_view(False)
+    app.set_view(True)
     root.update()
     grab_menu(root, app.build_file_menu(), app.btn_file, os.path.join(outdir, "ui-dark-file-menu.png"))
     grab_menu(root, app.build_edit_menu(), app.btn_edit, os.path.join(outdir, "ui-dark-edit-menu.png"))

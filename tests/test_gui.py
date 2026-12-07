@@ -589,16 +589,23 @@ class ReadOnlyGuiTests(GuiCase):
         after = {n: snapshot(p) for n, p in self.files.items()}
         self.assertEqual(before, after)
 
-    def test_typing_into_the_text_does_nothing(self):
+    def test_typing_changes_the_text_on_screen_but_never_the_file_until_save(self):
+        # 0.2.0: Plain and Syntax are editable (this tab opens in Syntax). Keys change the text area only;
+        # the file on disk stays byte-for-byte the same until you press Save.
         app = self.make(["plain.txt"])
         d = app.active
+        self.assertEqual(d.view_name(), "syntax")
         d.text.focus_force()
         for seq in ("<KeyPress-a>", "<Return>", "<BackSpace>", "<Delete>", "<Control-v>", "<Control-x>", "<<Paste>>", "<<Cut>>"):
             d.text.event_generate(seq)
         self.pump(50)
-        self.assertEqual(d.text.get("1.0", "end-1c"), "Just some words.\nA second line.")
-        self.assertEqual(str(d.text.cget("state")), "disabled")
+        self.assertEqual(str(d.text.cget("state")), "normal")
+        self.assertNotEqual(d.text.get("1.0", "end-1c"), "Just some words.\nA second line.")
         self.assertEqual(snapshot(self.path("plain.txt"))[0], b"Just some words.\nA second line.\n")
+        app.ask_unsaved = lambda doc: "discard"
+        app.on_close()
+        self.assertEqual(snapshot(self.path("plain.txt"))[0], b"Just some words.\nA second line.\n")
+        self.root = tk.Tk()
 
     def test_a_read_only_file_opens_and_the_app_leaves_it_alone(self):
         p = os.path.join(self.tmp, "ro.txt")

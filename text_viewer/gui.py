@@ -704,7 +704,7 @@ class App:
         m.add_command(label="Go to line…", accelerator="Ctrl+G", command=self.goto_dialog, state=ready)
         if d is not None and d.state == READY and not d.is_editing():
             m.add_separator()
-            m.add_command(label=d.edit_block_reason() or "To edit, switch to the Plain view", state="disabled")
+            m.add_command(label=d.edit_block_reason() or "To edit, switch to the Plain or Syntax view", state="disabled")
         return m
 
     def _edit(self, action: str):
