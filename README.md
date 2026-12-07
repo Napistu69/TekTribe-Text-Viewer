@@ -121,6 +121,13 @@ Open **Settings** (or press `Ctrl+,`). Changes show live in the preview. **Apply
 
 ![4K display](docs/4k-dark-syntax.png)
 
+### Checked on a real Windows 4K PC
+Version 0.2.0 was tested on a real Windows 4K screen (3840x2160 at 150% scaling) before release: typing in Plain and Syntax, saving, undo and redo, the unsaved-changes prompt, Settings and About. All the pictures from that check are in [docs/pc](docs/pc).
+
+![The released exe on a 4K screen: typing in the Syntax view](docs/pc/pc-020-exe-4k-syntax-editing.png)
+
+![Closing with unsaved changes asks first](docs/pc/pc-020-exe-4k-unsaved-prompt.png)
+
 ![A file that isn't text](docs/ui-dark-binary.png)
 
 **About** (`F1`) shows the version, the licence, where settings are stored, and links to the project on GitHub and to [overseer.ae](https://overseer.ae).
