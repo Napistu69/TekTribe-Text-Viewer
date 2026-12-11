@@ -353,6 +353,9 @@ class EditorPage(QWidget):
         self.lang = LangCombo()
         self.lang.addItems(H.language_choices())
         self.lang.setAccessibleName("Language")
+        # the wrapping row lines items up by their tops, so give the word the picker's height and centre it
+        self.lang_label.setMinimumHeight(self.lang.sizeHint().height())
+        self.lang_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         lh.addWidget(self.lang_label)
         lh.addWidget(self.lang)
         self.wrap = LabeledToggle("Wrap", win.settings.word_wrap, "Wrap long lines (Alt+Z)")

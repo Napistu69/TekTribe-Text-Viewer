@@ -17,9 +17,9 @@ The app moves to the TekTribe glass look and is renamed **TekPad**. Every 0.2.0 
   files, last tabs, view choices) and never changes the old file.
 - The Windows build is now a folder with `TekPad.exe` in it (starts faster than one big exe, and lets you swap the
   LGPL Qt files as that licence allows).
-- Print: new, from the toolbar or `Ctrl+P`. Rendered view prints as dark text on white paper.
 
 ### Added
+- **Print** (`Ctrl+P` or the toolbar): the text, or the page as shown in Rendered view (dark text on white paper).
 - **Notepad++-style toolbar:** New, Open, Save, Save all | Close, Close all | Print | Cut, Copy, Paste | Undo, Redo |
   Find, Replace | Zoom in, Zoom out. Every button has a tooltip with its shortcut and greys out when there's nothing
   to act on. Buttons that don't fit go into a **▾** menu at the end of the bar.

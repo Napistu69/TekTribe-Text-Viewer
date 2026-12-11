@@ -274,3 +274,13 @@ def test_about_page_at_large_text(make_window, width, height):
     about = win.pages["about"]
     assert about.scroll.horizontalScrollBar().maximum() == 0
     assert overlaps(about) == [] and cut_short(about) == []
+
+
+def test_language_word_is_centred_on_its_picker(make_window):
+    win = make_window(width=1600, height=1000)
+    win.new_file()
+    pump(0.1)
+    page = win.page
+    a = page_rect(page, page.lang_label).center().y()
+    b = page_rect(page, page.lang).center().y()
+    assert abs(a - b) <= 2
