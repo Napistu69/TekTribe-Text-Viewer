@@ -284,3 +284,11 @@ def test_language_word_is_centred_on_its_picker(make_window):
     a = page_rect(page, page.lang_label).center().y()
     b = page_rect(page, page.lang).center().y()
     assert abs(a - b) <= 2
+
+
+def test_the_tests_measure_real_fonts(app):
+    """The layout tests are only meaningful if text is measured with a real font (see conftest.py)."""
+    from PySide6.QtGui import QFontDatabase, QFontInfo
+    assert QFontDatabase.families(), "no fonts found: the layout tests would measure a fallback font"
+    from tekpad.gui.theme.manager import manager
+    assert QFontInfo(manager().ui_font(1.0, 400)).family() in QFontDatabase.families()

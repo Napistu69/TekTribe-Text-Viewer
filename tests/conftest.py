@@ -7,6 +7,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+if sys.platform == "win32":
+    # Qt's offscreen mode on Windows looks for fonts only in its own (empty) folder and falls back to a nameless
+    # font with odd, very wide letters, so the layout tests measured text that no real screen shows. Point it at
+    # the Windows fonts so the tests measure Segoe UI, as the real app does.
+    os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
 
 import pytest  # noqa: E402
 
