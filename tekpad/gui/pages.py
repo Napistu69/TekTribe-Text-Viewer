@@ -44,6 +44,25 @@ def flow_box(spacing: int = 8) -> tuple[QWidget, FlowLayout]:
     return w, f
 
 
+class LangCombo(GlassCombo):
+    """The Language picker: as wide as the language it shows (so the name is never cut), not as wide as the
+    longest of the ~600 names Pygments knows (which at big text sizes was wider than the window)."""
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumContentsLength(1)
+        self.currentTextChanged.connect(lambda _t: self.updateGeometry())
+
+    def sizeHint(self) -> QSize:
+        base = super().sizeHint()
+        fm = self.fontMetrics()
+        w = base.width() - fm.horizontalAdvance("x") + fm.horizontalAdvance(self.currentText() or "Auto-detect")
+        return QSize(w + round(manager().base_px * 1.6), base.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class LabeledToggle(QWidget):
     """A switch with its words beside it. Clicking the words flips it too."""
     toggled = Signal(bool)
@@ -190,7 +209,7 @@ class FindBar(GlassPanel):
         self.find_label = label("Find", "title")
         self.find_edit = QLineEdit(st.query)
         self.find_edit.setPlaceholderText("Text to find")
-        self.find_edit.setMinimumWidth(px(220))
+        self.find_edit.setMinimumWidth(round(manager().base_px * 10))   # about ten letters, at any text size
         self.find_edit.setAccessibleName("Find")
         self.prev = button("▲ Previous")
         self.next = button("▼ Next")
@@ -206,7 +225,7 @@ class FindBar(GlassPanel):
         self.rep_label = label("Replace with", "title")
         self.rep_edit = QLineEdit(st.replacement)
         self.rep_edit.setPlaceholderText("New text")
-        self.rep_edit.setMinimumWidth(px(220))
+        self.rep_edit.setMinimumWidth(round(manager().base_px * 10))
         self.rep_edit.setAccessibleName("Replace with")
         self.rep_one = button("Replace")
         self.rep_all = button("Replace all", "primary")
@@ -217,7 +236,7 @@ class FindBar(GlassPanel):
         self.goto_label = label("Go to line", "title")
         self.goto_edit = QLineEdit("")
         self.goto_edit.setPlaceholderText("Line number")
-        self.goto_edit.setMinimumWidth(px(160))
+        self.goto_edit.setMinimumWidth(round(manager().base_px * 7))
         self.goto_btn = button("Go", "primary")
         self.goto_info = label("", "caption")
         self.goto_info.setWordWrap(False)
@@ -327,18 +346,13 @@ class EditorPage(QWidget):
         self.view_switch = SegmentedControl(VIEWS, "syntax")
         self.view_switch.setAccessibleName("View")
         self.view_switch.setToolTip("Plain / Syntax (Ctrl+Shift+H), Rendered for Markdown (Ctrl+Shift+R)")
-        lang_box = QWidget()
-        lh = QHBoxLayout(lang_box)
-        lh.setContentsMargins(0, 0, 0, 0)
-        lh.setSpacing(px(8))
+        lang_box, lh = flow_box(px(8))          # the picker drops under its word when the row is narrow
         self.lang_label = label("Language", "dim")
-        self.lang = GlassCombo()
+        self.lang = LangCombo()
         self.lang.addItems(H.language_choices())
-        self.lang.setMinimumContentsLength(14)
         self.lang.setAccessibleName("Language")
         lh.addWidget(self.lang_label)
         lh.addWidget(self.lang)
-        lang_box.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.wrap = LabeledToggle("Wrap", win.settings.word_wrap, "Wrap long lines (Alt+Z)")
         self.lines = LabeledToggle("Line numbers", win.settings.line_numbers, "Show line numbers")
         for w in (self.view_switch, lang_box, self.wrap, self.lines):
@@ -427,7 +441,8 @@ class AboutPage(QWidget):
         root.addLayout(wrap)
         root.addStretch(1)
         v = QVBoxLayout(card)
-        v.setContentsMargins(pad(36), pad(32), pad(36), pad(30))
+        side = min(pad(24), 28)               # at big text the room goes to the words, not the frame
+        v.setContentsMargins(side, pad(28), side, pad(26))
         v.setSpacing(px(8))
         logo = AppLogo(win.logo_path, 68)
         col_holder = QWidget()
@@ -461,7 +476,7 @@ class AboutPage(QWidget):
         row = FlowLayout(spacing=10)
         self.gh = ibutton("GitHub", "link", "primary")
         self.ov = ibutton("overseer.ae", "link")
-        self.up = ibutton(f"Check for {APP_NAME} updates", "retry")
+        self.up = ibutton("Check for updates", "retry")
         for b in (self.gh, self.ov, self.up):
             b.keep_full_text = True
             row.addWidget(b)
