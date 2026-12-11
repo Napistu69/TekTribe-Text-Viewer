@@ -8,7 +8,7 @@ from .theme.settings_kit import APPEARANCE, Section, SettingRow, combo, section
 from .theme.widgets import SegmentedControl, ToggleSwitch, button, label
 
 MD_LABELS = {"rendered": "Rendered page", "syntax": "Syntax colours", "plain": "Plain text", "same": "Same as other files"}
-AUTO_TEXT_FONT = "Automatic (Cascadia Mono / Consolas)"
+AUTO_TEXT_FONT = "Automatic"           # Cascadia Mono, then Consolas (said in the row's description)
 
 
 def sections(win) -> list[Section]:
@@ -31,7 +31,7 @@ def sections(win) -> list[Section]:
         return section("General", [
             SettingRow("Files open in", "How a file looks when it opens. Each tab can switch afterwards.", view),
             SettingRow("Markdown files open in", "For .md, .markdown and .mdown files.", md),
-            SettingRow("Font for the text", "The size follows Appearance → Text size, plus Ctrl + / Ctrl − zoom.", tf),
+            SettingRow("Font for the text", "Automatic uses Cascadia Mono, or Consolas. The size follows Appearance → Text size, plus Ctrl + / Ctrl − zoom.", tf),
             SettingRow("Wrap long lines", "Long lines continue on the next row instead of scrolling sideways.",
                        toggle("word_wrap")),
             SettingRow("Line numbers", "Numbers down the left side of the text.", toggle("line_numbers")),

@@ -11,7 +11,8 @@ import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QPoint, QRect  # noqa: E402
 from PySide6.QtGui import QFontMetrics  # noqa: E402
-from PySide6.QtWidgets import QApplication, QComboBox, QLabel, QLayout, QPushButton, QWidget  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QComboBox, QLabel, QLayout, QPushButton, QStyle,  # noqa: E402
+                               QStyleOptionComboBox, QWidget)
 
 from conftest import pump  # noqa: E402
 
@@ -83,8 +84,11 @@ def cut_short(root: QWidget, allowed=()) -> list[str]:
             if not ok:
                 bad.append(f"nav {w.text()!r}")
         elif isinstance(w, QComboBox):
-            if w.width() < w.minimumSizeHint().width() - 1:
-                bad.append(f"combo {w.currentText()!r}")
+            opt = QStyleOptionComboBox()
+            w.initStyleOption(opt)
+            field = w.style().subControlRect(QStyle.CC_ComboBox, opt, QStyle.SC_ComboBoxEditField, w)
+            if QFontMetrics(w.font()).horizontalAdvance(w.currentText()) > field.width() + 1:
+                bad.append(f"combo {w.currentText()!r} is cut ({field.width()}px for its text)")
     return bad
 
 
@@ -247,9 +251,9 @@ def test_go_to_bar_and_empty_page_at_large_text(make_window, tmp_path, width, he
     assert overlaps(page) == [] and cut_short(page, allowed={page.status.path}) == []
 
 
-@pytest.mark.parametrize("width,height", BIG)
-def test_settings_pages_at_large_text(make_window, width, height):
-    win = make_window(width=width, height=height, font_size=FONT_MAX, ui_scale=SCALE_MAX)
+@pytest.mark.parametrize("width,height,font,scale", [(w, h, FONT_MAX, SCALE_MAX) for w, h in BIG] + [(1600, 1000, 10, 100)])
+def test_settings_pages_at_large_text(make_window, width, height, font, scale):
+    win = make_window(width=width, height=height, font_size=font, ui_scale=scale)
     for key in ("general", "files", "appearance", "updates"):
         win.open_settings(key)
         pump(0.15)

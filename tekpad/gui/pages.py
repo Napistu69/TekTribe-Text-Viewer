@@ -20,7 +20,7 @@ from .theme.brand import AppLogo, SplitTitle
 from .theme.flowlayout import FlowLayout
 from .theme.layout import SideBySide, pad, px, scroll_page, scrolled
 from .theme.manager import css_color, manager
-from .theme.widgets import (AppMark, ElidedLabel, GlassCombo, GlassPanel, SegmentedControl, ToggleSwitch, button,
+from .theme.widgets import (AppMark, FitCombo, ElidedLabel, GlassCombo, GlassPanel, SegmentedControl, ToggleSwitch, button,
                             ibutton, label)
 
 VIEWS = [("plain", "Plain"), ("syntax", "Syntax"), ("rendered", "Rendered")]
@@ -34,8 +34,24 @@ def title_widget(role: str | None = None) -> SplitTitle:
     return t
 
 
+class FlowBox(QWidget):
+    """A row that wraps. It asks for room for everything on one line (so it stays one line when there is room),
+    but needs only its widest item (so it wraps instead of pushing the page wider)."""
+
+    def sizeHint(self) -> QSize:
+        lay = self.layout()
+        items = [lay.itemAt(i) for i in range(lay.count())]
+        items = [it for it in items if it.widget() is None or not it.widget().isHidden()]
+        if not items:
+            return super().sizeHint()
+        m = lay.contentsMargins()
+        w = sum(it.sizeHint().width() for it in items) + lay.spacing() * (len(items) - 1) + m.left() + m.right()
+        h = max(it.sizeHint().height() for it in items) + m.top() + m.bottom()
+        return QSize(w, h)
+
+
 def flow_box(spacing: int = 8) -> tuple[QWidget, FlowLayout]:
-    w = QWidget()
+    w = FlowBox()
     f = FlowLayout(w, spacing=spacing)
     f.setContentsMargins(0, 0, 0, 0)
     sp = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
@@ -44,23 +60,9 @@ def flow_box(spacing: int = 8) -> tuple[QWidget, FlowLayout]:
     return w, f
 
 
-class LangCombo(GlassCombo):
-    """The Language picker: as wide as the language it shows (so the name is never cut), not as wide as the
-    longest of the ~600 names Pygments knows (which at big text sizes was wider than the window)."""
-
-    def __init__(self):
-        super().__init__()
-        self.setMinimumContentsLength(1)
-        self.currentTextChanged.connect(lambda _t: self.updateGeometry())
-
-    def sizeHint(self) -> QSize:
-        base = super().sizeHint()
-        fm = self.fontMetrics()
-        w = base.width() - fm.horizontalAdvance("x") + fm.horizontalAdvance(self.currentText() or "Auto-detect")
-        return QSize(w + round(manager().base_px * 1.6), base.height())
-
-    def minimumSizeHint(self) -> QSize:
-        return self.sizeHint()
+class LangCombo(FitCombo):
+    """The Language picker: as wide as the language it shows, not as wide as the longest of the ~600 names
+    Pygments knows (which at big text sizes was wider than the window)."""
 
 
 class LabeledToggle(QWidget):

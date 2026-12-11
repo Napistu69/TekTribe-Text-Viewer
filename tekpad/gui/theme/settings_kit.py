@@ -21,9 +21,9 @@ from .layout import scrolled
 from .manager import css_color, manager
 from .palette import (COLOUR_ROWS, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, THEMES, UI_SCALE_CHOICES, Appearance)
 from .layout import FlowColumns, WrapGrid
-from .widgets import (GlassCombo, GlassPanel, NavButton, SegmentedControl, ToggleSwitch, button, icon_only, label, mgr)
+from .widgets import (FitCombo, GlassCombo, GlassPanel, NavButton, SegmentedControl, ToggleSwitch, button, icon_only, label, mgr)
 
-AUTO_FONT = "Automatic (Segoe UI)"
+AUTO_FONT = "Automatic"          # Segoe UI on Windows (short, so the picker fits at big text sizes)
 APPEARANCE = "appearance"
 
 
@@ -119,13 +119,10 @@ def field(text: str, mono: bool = False, width: int = 280) -> QLineEdit:
 
 
 def combo(items: list[str], cur: int = 0, width: int = 200) -> GlassCombo:
-    c = GlassCombo()
+    """TekPad: the combo is as wide as the entry it shows (never cut); a row that is too narrow puts it under its label."""
+    c = FitCombo()
     c.addItems(items)
     c.setCurrentIndex(cur)
-    c.setMinimumWidth(round(min(width, 110) * min(mgr().base_px / 14, 1.6)))
-    # A long entry (e.g. a font name) must not force the combo, and the page, wider than the panel.
-    c.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    c.setMinimumContentsLength(8)
     return c
 
 

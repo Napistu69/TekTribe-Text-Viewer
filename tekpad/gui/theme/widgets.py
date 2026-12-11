@@ -658,6 +658,25 @@ class GlassCombo(QComboBox):
         p.end()
 
 
+class FitCombo(GlassCombo):
+    """A combo exactly as wide as the entry it shows, so that entry is never cut (TekPad). Long entries in the
+    drop-down list are still shown in full in the list itself."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumContentsLength(1)
+        self.currentTextChanged.connect(lambda _t: self.updateGeometry())
+
+    def sizeHint(self) -> QSize:
+        base = super().sizeHint()
+        fm = self.fontMetrics()
+        w = base.width() - fm.horizontalAdvance("x") + fm.horizontalAdvance(self.currentText() or "x")
+        return QSize(w + round(mgr().base_px * 1.6), base.height())
+
+    def minimumSizeHint(self) -> QSize:
+        return self.sizeHint()
+
+
 class NavButton(KbdFocus, QAbstractButton):
     """Sidebar / settings-nav entry: icon + label, optional count badge."""
 
