@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 import fixtures  # noqa: E402
-from text_viewer import reader, writer  # noqa: E402
+from tekpad import reader, writer  # noqa: E402
 
 
 def saved_bytes(info: reader.LoadedText, text: str) -> bytes:

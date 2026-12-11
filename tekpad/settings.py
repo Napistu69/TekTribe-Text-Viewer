@@ -4,10 +4,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 from . import config
-from . import theme
-from .scaling import UI_SCALE_CHOICES, UI_SCALE_MAX
 
-FONT_SIZE_MIN, FONT_SIZE_MAX, FONT_SIZE_DEFAULT = 7, 28, 10
 RECENT_MAX = 12
 SESSION_MAX = 40
 ZOOM_MIN, ZOOM_MAX = -6, 30
@@ -18,17 +15,10 @@ MARKDOWN_VIEW_CHOICES = ("rendered", "syntax", "plain", "same")   # how .md file
 
 @dataclass
 class Settings:
-    # appearance
-    font_family: str = ""            # interface font; "" = automatic (Segoe UI on Windows)
-    font_size: int = FONT_SIZE_DEFAULT
+    # The look (theme, interface font and size, UI scale, custom colours) is saved by the glass kit in
+    # appearance.json. These two are TekPad's own: the font of the file text and the zoom steps on top of it.
     text_font: str = ""              # font for file text; "" = automatic monospace (Cascadia Mono / Consolas)
-    text_zoom: int = 0               # Ctrl +/- steps, added to font_size for the file text
-    ui_scale: int = 0                # 0 = Auto, else 100..200 (percent)
-    theme: str = theme.DEFAULT_THEME
-    custom_text: str = ""
-    custom_accent: str = ""
-    custom_bg: str = ""
-    custom_action: str = ""
+    text_zoom: int = 0               # Ctrl +/- steps (1 px each), added to the text size that follows the font size
     # behaviour
     default_view: str = "syntax"     # how a file opens: "syntax" or "plain" (each tab can be switched afterwards)
     markdown_view: str = "rendered"  # how .md / .markdown / .mdown files open: rendered, syntax, plain or same
@@ -47,12 +37,6 @@ class Settings:
     check_updates_on_startup: bool = False   # off by default: the app is offline unless you ask
 
     # ------------------------------------------------------------ helpers
-    def overrides(self) -> dict:
-        return {"text": self.custom_text, "accent": self.custom_accent, "bg": self.custom_bg, "action": self.custom_action}
-
-    def apply_theme(self) -> dict:
-        return theme.apply(self.theme, self.overrides())
-
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -73,17 +57,6 @@ class Settings:
             v = raw.get(key)
             return v if isinstance(v, bool) else getattr(d, key)
 
-        d.font_family = text("font_family")
-        size = raw.get("font_size")
-        if isinstance(size, (int, float)) and not isinstance(size, bool):
-            d.font_size = int(min(FONT_SIZE_MAX, max(FONT_SIZE_MIN, round(size))))
-        scale = raw.get("ui_scale")
-        if isinstance(scale, (int, float)) and not isinstance(scale, bool):
-            d.ui_scale = 0 if scale == 0 else int(min(UI_SCALE_MAX, max(100, round(scale))))
-        t = raw.get("theme")
-        d.theme = t if t in theme.PRESETS else theme.DEFAULT_THEME
-        for key in ("custom_text", "custom_accent", "custom_bg", "custom_action"):
-            setattr(d, key, theme.clean_hex(raw.get(key, "")))
         d.text_font = text("text_font")
         z = raw.get("text_zoom")
         if isinstance(z, (int, float)) and not isinstance(z, bool):
@@ -123,24 +96,6 @@ class Settings:
 
     def forget_file(self, path: str) -> None:
         self.recent_files = [p for p in self.recent_files if p.casefold() != (path or "").casefold()]
-
-    @staticmethod
-    def scale_label(percent: int) -> str:
-        return "Auto" if not percent else f"{percent}%"
-
-    @staticmethod
-    def scale_choices() -> list[str]:
-        return ["Auto"] + [f"{p}%" for p in UI_SCALE_CHOICES]
-
-    @staticmethod
-    def parse_scale(label: str) -> int:
-        label = (label or "").strip().rstrip("%")
-        if not label.isdigit():
-            return 0
-        n = int(label)
-        if n <= 0:
-            return 0
-        return int(min(UI_SCALE_MAX, max(100, n)))
 
 
 def _clean_paths(raw, limit: int) -> list:

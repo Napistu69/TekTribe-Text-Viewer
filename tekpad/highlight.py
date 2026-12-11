@@ -16,7 +16,7 @@ from pygments.lexers import get_all_lexers, get_lexer_by_name, get_lexer_for_fil
 from pygments.token import Token
 from pygments.util import ClassNotFound
 
-from . import theme as T
+from . import colours as T
 
 AUTO = "Auto-detect"
 PLAIN = "Plain text"
@@ -244,9 +244,11 @@ def ensure_contrast(color: str, bg: str, minimum: float = 4.5) -> str:
     return c
 
 
-def syntax_colours(p: dict | None = None, bg: str | None = None) -> dict[str, str]:
-    """tag name (without prefix) -> hex colour, built from the theme palette and checked against the page colour."""
-    p = p or T.active()
+def syntax_colours(p: dict, bg: str | None = None) -> dict[str, str]:
+    """tag name (without prefix) -> hex colour, built from a palette and checked against the page colour.
+
+    `p` has the keys CYAN, TEAL, GOLD, AMBER, COPPER, ICE, TEXT, TEXT_MUTED, ERROR and VOID_PANEL (the page);
+    gui/editor.py builds it from the glass theme."""
     bg = bg or p["VOID_PANEL"]
     raw = {
         "kw": p["CYAN"], "type": T.mix(p["CYAN"], p["TEXT"], 0.4), "func": p["GOLD"], "deco": T.mix(p["COPPER"], p["TEXT"], 0.3),

@@ -17,8 +17,8 @@ sys.path.insert(0, HERE)
 
 import fixtures  # noqa: E402
 import mistune  # noqa: E402
-from text_viewer import highlight, render  # noqa: E402
-from text_viewer.settings import MARKDOWN_VIEW_CHOICES, Settings  # noqa: E402
+from tekpad import highlight, render  # noqa: E402
+from tekpad.settings import MARKDOWN_VIEW_CHOICES, Settings  # noqa: E402
 
 
 def segs(md):
@@ -188,7 +188,7 @@ class LinkAndImageSafetyTests(unittest.TestCase):
         self.assertTrue(pieces)
 
     def test_render_module_has_no_network_imports(self):
-        with open(os.path.join(ROOT, "text_viewer", "render.py"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "tekpad", "render.py"), encoding="utf-8") as fh:
             code = fh.read()
         self.assertIsNone(re.search(r"^\s*(import|from)\s+(urllib|socket|http|requests|webbrowser|ssl)\b", code, re.M))
 

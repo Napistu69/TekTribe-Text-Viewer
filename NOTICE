@@ -1,5 +1,5 @@
-TekTribe Text Viewer is MIT licensed (see LICENSE). It is built on these open-source packages, which
-are bundled into the Windows .exe. Their licences are all permissive and are reproduced or named below.
+TekPad (formerly TekTribe Text Viewer) is MIT licensed (see LICENSE). It is built on these open-source packages, which
+are bundled into the Windows .exe. Their licences are reproduced or named below.
 
 None of them sends data anywhere. The program contacts the network only when you press "Check for updates"
 (or switch that on in Settings), and then only GitHub.
@@ -54,16 +54,17 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
-tkinterdnd2 0.7.0  (MIT licence)  https://github.com/Eliav2/tkinterdnd2
-Optional drag and drop onto the window. Bundles tkdnd by George Petasis (BSD-style licence).
+PySide6 6.12.1 / Qt 6  (GNU LGPL v3)  https://www.qt.io/qt-for-python  https://code.qt.io/cgit/pyside/pyside-setup.git
+Draws every window, button and the text editor. Copyright (C) The Qt Company Ltd. and other contributors.
 --------------------------------------------------------------------------------
+TekPad uses Qt for Python as an unmodified library, loaded from its own separate files (the Windows build is a folder,
+not one sealed .exe), so you may replace those Qt and PySide6 files with your own build of the same version.
+The LGPL v3 text: https://www.gnu.org/licenses/lgpl-3.0.html (and the GPL v3 it builds on:
+https://www.gnu.org/licenses/gpl-3.0.html). Qt and PySide6 source code: https://download.qt.io/official_releases/
+and https://code.qt.io. Some Qt parts carry other permissive licences; see the Qt licence list at
+https://doc.qt.io/qt-6/licenses-used-in-qt.html.
 
 --------------------------------------------------------------------------------
-Pillow 13.0.0  (MIT-CMU "HPND" licence)  https://python-pillow.org
-Draws the app icon and logo.
---------------------------------------------------------------------------------
-
---------------------------------------------------------------------------------
-Python and Tcl/Tk  (PSF licence and Tcl/Tk licence)  https://www.python.org  https://www.tcl.tk
-The programming language and the window toolkit the program runs on.
+Python  (PSF licence)  https://www.python.org
+The language the app is written in; the Windows build carries the Python runtime.
 --------------------------------------------------------------------------------

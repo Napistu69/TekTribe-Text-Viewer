@@ -19,8 +19,18 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 import fixtures  # noqa: E402
-from text_viewer import APP_VERSION, URL_GITHUB, URL_OVERSEER, config, highlight, reader, scaling, theme, updates  # noqa: E402
-from text_viewer.settings import FONT_SIZE_MAX, FONT_SIZE_MIN, RECENT_MAX, Settings  # noqa: E402
+from tekpad import APP_NAME, APP_VERSION, URL_GITHUB, URL_OVERSEER, colours, config, highlight, reader, updates  # noqa: E402
+from tekpad.settings import RECENT_MAX, Settings  # noqa: E402
+
+
+def package_sources():
+    """(relative name, path) of every .py file in the app, the glass kit included."""
+    base = os.path.join(ROOT, "tekpad")
+    for folder, _dirs, names in os.walk(base):
+        for name in sorted(names):
+            if name.endswith(".py"):
+                path = os.path.join(folder, name)
+                yield os.path.relpath(path, base).replace(os.sep, "/"), path
 
 
 class FilesCase(unittest.TestCase):
@@ -60,10 +70,11 @@ class ReadOnlyTests(FilesCase):
         """No module opens anything for writing except config.py (its own settings file) and writer.py (Save).
         Since 0.2.0 the app can save, and every write to your files goes through that one small module."""
         write_mode = re.compile(r"""\bopen\s*\([^)]*,\s*(?:mode\s*=\s*)?["'][^"']*[wax+][^"']*["']""")
-        for name in sorted(os.listdir(os.path.join(ROOT, "text_viewer"))):
-            if not name.endswith(".py") or name in ("config.py", "writer.py"):
+        # gui/theme/palette.py writes only the look file (appearance.json) beside config.json
+        for name, path in package_sources():
+            if name in ("config.py", "writer.py", "gui/theme/palette.py"):
                 continue
-            with open(os.path.join(ROOT, "text_viewer", name), encoding="utf-8") as fh:
+            with open(path, encoding="utf-8") as fh:
                 code = fh.read()
             self.assertIsNone(write_mode.search(code), name)
             for banned in ("os.remove", "os.unlink", "os.rename", "shutil.", ".write_text", ".write_bytes", "os.replace",
@@ -71,7 +82,7 @@ class ReadOnlyTests(FilesCase):
                 self.assertNotIn(banned, code, f"{name} uses {banned}")
 
     def test_reader_opens_with_rb_only(self):
-        with open(os.path.join(ROOT, "text_viewer", "reader.py"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "tekpad", "reader.py"), encoding="utf-8") as fh:
             code = fh.read()
         self.assertEqual(re.findall(r"\bopen\(([^)]*)\)", code), ["path, \"rb\""])
 
@@ -316,24 +327,24 @@ class ColouringTests(unittest.TestCase):
         self.assertEqual(li.at(5), "2.3")        # Tk counts the emoji as two columns
         self.assertEqual(li.at(8), "3.1")
 
-    def test_every_theme_gives_readable_syntax_colours(self):
-        for key in theme.PRESETS:
-            pal = theme.build_palette(key)
-            for tag, colour in highlight.syntax_colours(pal).items():
-                self.assertGreaterEqual(theme.contrast(colour, pal["VOID_PANEL"]), 4.5, f"{key}:{tag}")
+    PALETTES = {   # the glass themes' colours as gui/editor.syntax_palette() hands them over (Ember is the default)
+        "ember": {"CYAN": "#E08A2E", "TEAL": "#E2BF8A", "GOLD": "#D9A441", "AMBER": "#EE9C45", "COPPER": "#C4741F",
+                  "ICE": "#F4EBDD", "TEXT": "#F4EBDD", "TEXT_MUTED": "#B8A68F", "ERROR": "#E5573B", "VOID_PANEL": "#16100A"},
+        "light": {"CYAN": "#A4520F", "TEAL": "#5A6B1E", "GOLD": "#7A5410", "AMBER": "#9A4A00", "COPPER": "#8F5424",
+                  "ICE": "#1A140E", "TEXT": "#1A140E", "TEXT_MUTED": "#5E5246", "ERROR": "#B03A1A", "VOID_PANEL": "#FFFFFF"},
+    }
 
-    def test_syntax_colours_avoid_the_forbidden_band(self):
-        for key in theme.PRESETS:
-            pal = theme.build_palette(key)
+    def test_every_palette_gives_readable_syntax_colours(self):
+        for key, pal in self.PALETTES.items():
             for tag, colour in highlight.syntax_colours(pal).items():
-                self.assertIsNone(theme.doctrine_warning(colour), f"{key}:{tag} {colour}")
+                self.assertGreaterEqual(colours.contrast(colour, pal["VOID_PANEL"]), 4.5, f"{key}:{tag}")
 
     def test_colours_follow_dark_and_light(self):
-        dark = highlight.syntax_colours(theme.build_palette("emerald"))
-        light = highlight.syntax_colours(theme.build_palette("light"))
+        dark = highlight.syntax_colours(self.PALETTES["ember"])
+        light = highlight.syntax_colours(self.PALETTES["light"])
         self.assertNotEqual(dark["kw"], light["kw"])
-        self.assertTrue(theme.is_dark(theme.build_palette("emerald")["VOID_PANEL"]))
-        self.assertFalse(theme.is_dark(theme.build_palette("light")["VOID_PANEL"]))
+        self.assertTrue(colours.is_dark(self.PALETTES["ember"]["VOID_PANEL"]))
+        self.assertFalse(colours.is_dark(self.PALETTES["light"]["VOID_PANEL"]))
 
     def test_a_broken_lexer_input_never_raises(self):
         text = "\x00\x01\ud800 weird" + "{" * 5000
@@ -345,7 +356,7 @@ class SettingsTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="tv-settings-")
         self.cfg = os.path.join(self.dir, "config.json")
-        self.env = mock.patch.dict(os.environ, {"TEKTRIBE_TEXT_VIEWER_CONFIG": self.cfg})
+        self.env = mock.patch.dict(os.environ, {"TEKPAD_CONFIG": self.cfg, "TEKPAD_LEGACY_CONFIG": ""})
         self.env.start()
 
     def tearDown(self):
@@ -360,22 +371,21 @@ class SettingsTests(unittest.TestCase):
 
     def test_roundtrip(self):
         s = Settings()
-        s.theme, s.font_size, s.text_zoom, s.default_view, s.word_wrap = "light", 14, 3, "plain", True
+        s.text_font, s.text_zoom, s.default_view, s.word_wrap = "Consolas", 3, "plain", True
         s.session_tabs, s.session_active, s.syntax_limit_mb = ["/a.txt", "/b.txt"], "/b.txt", 10
         s.remember_file("/a.txt")
         s.save()
         got = Settings.load()
-        self.assertEqual((got.theme, got.font_size, got.text_zoom, got.default_view, got.word_wrap),
-                         ("light", 14, 3, "plain", True))
+        self.assertEqual((got.text_font, got.text_zoom, got.default_view, got.word_wrap),
+                         ("Consolas", 3, "plain", True))
         self.assertEqual((got.session_tabs, got.session_active, got.syntax_limit_mb, got.recent_files),
                          (["/a.txt", "/b.txt"], "/b.txt", 10, ["/a.txt"]))
 
     def test_tolerant_loader(self):
-        got = Settings.from_dict({"font_size": 999, "theme": "nope", "default_view": "x", "syntax_limit_mb": 7,
+        got = Settings.from_dict({"font_size": 999, "theme": "light", "default_view": "x", "syntax_limit_mb": 7,
                                   "text_zoom": -99, "recent_files": "no", "session_tabs": [1, "", "/a", "/A"],
                                   "word_wrap": "yes", "window_geometry": "garbage"})
-        self.assertEqual(got.font_size, FONT_SIZE_MAX)
-        self.assertEqual(got.theme, theme.DEFAULT_THEME)
+        self.assertFalse(hasattr(got, "theme"))            # the look is the glass kit's job (appearance.json)
         self.assertEqual(got.default_view, "syntax")
         self.assertEqual(got.syntax_limit_mb, 5)
         self.assertLess(got.text_zoom, 0)
@@ -383,13 +393,12 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(got.session_tabs, ["/a"])
         self.assertFalse(got.word_wrap)
         self.assertEqual(got.window_geometry, "")
-        self.assertEqual(Settings.from_dict(None).font_size, Settings().font_size)
-        self.assertGreaterEqual(Settings.from_dict({"font_size": 1}).font_size, FONT_SIZE_MIN)
+        self.assertEqual(Settings.from_dict(None), Settings())
 
     def test_broken_config_file_is_ignored(self):
         with open(self.cfg, "w") as fh:
             fh.write("{not json")
-        self.assertEqual(Settings.load().theme, theme.DEFAULT_THEME)
+        self.assertEqual(Settings.load(), Settings())
 
     def test_recent_files_newest_first_no_duplicates_and_capped(self):
         s = Settings()
@@ -404,31 +413,24 @@ class SettingsTests(unittest.TestCase):
 
     def test_config_never_lives_beside_the_app(self):
         with mock.patch.dict(os.environ, {"APPDATA": "C:\\Users\\x\\AppData\\Roaming"}):
-            os.environ.pop("TEKTRIBE_TEXT_VIEWER_CONFIG")
+            os.environ.pop("TEKPAD_CONFIG")
             p = config.config_path()
-        self.assertTrue(p.endswith(os.path.join("TekTribe", "TextViewer", "config.json")), p)
+        self.assertTrue(p.endswith(os.path.join("TekTribe", "TekPad", "config.json")), p)
         self.assertFalse(p.startswith(config.app_dir()))
 
-    def test_scale_labels(self):
-        self.assertEqual(Settings.scale_label(0), "Auto")
-        self.assertEqual(Settings.parse_scale("150%"), 150)
-        self.assertEqual(Settings.parse_scale("Auto"), 0)
-
-
-class ThemeAndScalingTests(unittest.TestCase):
-    def tearDown(self):
-        scaling.set_factor(1.0)
-
-    def test_every_preset_is_readable(self):
-        for key in theme.PRESETS:
-            self.assertEqual(theme.contrast_issues(theme.build_palette(key)), [], key)
-
-    def test_px_follows_factor(self):
-        scaling.set_factor(2.0)
-        self.assertEqual(scaling.px(10), 20)
-        self.assertEqual(scaling.px(0.2), 1)
-        scaling.set_factor(99)
-        self.assertEqual(scaling.factor(), 2.0)
+    def test_old_text_viewer_settings_are_read_once_and_never_changed(self):
+        old = os.path.join(self.dir, "old-config.json")
+        with open(old, "w", encoding="utf-8") as fh:
+            json.dump({"settings": {"recent_files": ["/x.md"], "word_wrap": True, "theme": "light"}}, fh)
+        before = open(old, "rb").read()
+        with mock.patch.dict(os.environ, {"TEKPAD_LEGACY_CONFIG": old}):
+            got = Settings.load()
+            self.assertEqual((got.recent_files, got.word_wrap), (["/x.md"], True))
+            got.word_wrap = False
+            got.save()
+            self.assertFalse(Settings.load().word_wrap)          # TekPad's own file wins from now on
+        self.assertEqual(open(old, "rb").read(), before)
+        self.assertTrue(os.path.isfile(self.cfg))
 
 
 class UpdateTests(unittest.TestCase):
@@ -466,24 +468,27 @@ class HonestyTests(unittest.TestCase):
     """The promises in the README, enforced."""
 
     def source(self, name):
-        with open(os.path.join(ROOT, "text_viewer", name), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "tekpad", name), encoding="utf-8") as fh:
             return fh.read()
 
     def test_only_updates_py_touches_the_network(self):
         net = re.compile(r"\b(urllib|socket|http\.client|requests|httpx|ftplib|smtplib|telnetlib)\b")
-        for name in sorted(os.listdir(os.path.join(ROOT, "text_viewer"))):
-            if name.endswith(".py") and name != "updates.py":
+        for name, _path in package_sources():
+            if name != "updates.py":
                 code = "\n".join(l for l in self.source(name).splitlines() if not l.strip().startswith(("#", '"""')))
                 self.assertIsNone(net.search(code), name)
 
     def test_no_telemetry_words(self):
-        for name in sorted(os.listdir(os.path.join(ROOT, "text_viewer"))):
-            if name.endswith(".py"):
+        for name, _path in package_sources():
+            if True:
                 low = self.source(name).lower()
                 for bad in ("analytics", "telemetry", "sentry", "mixpanel"):
                     if bad in low:
                         # the only allowed mention is a promise not to
                         self.assertTrue(all("no telemetry" in l or "never" in l for l in low.splitlines() if bad in l), name)
+
+    def test_the_app_is_called_tekpad(self):
+        self.assertEqual(APP_NAME, "TekPad")
 
     def test_project_links(self):
         self.assertEqual(URL_GITHUB, "https://github.com/Napistu69/TekTribe-Text-Viewer")
@@ -502,7 +507,7 @@ class HonestyTests(unittest.TestCase):
     def test_windows_build_copies_the_docs_the_tests_need(self):
         with open(os.path.join(ROOT, "build_windows.ps1"), encoding="utf-8") as fh:
             script = fh.read()
-        for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1", "app.py", "text_viewer",
+        for name in ("LICENSE", "NOTICE", "CHANGELOG.md", "README.md", "build_windows.ps1", "app.py", "tekpad",
                      "assets", "tests", "tools", ".github"):
             self.assertIn('"' + name + '"', script, name)
         self.assertIn("C:\\TekTribe", script)               # the refusal to build inside protected folders
@@ -562,13 +567,13 @@ class HonestyTests(unittest.TestCase):
     def test_notice_names_every_bundled_package_and_the_readme_points_to_it(self):
         with open(os.path.join(ROOT, "NOTICE"), encoding="utf-8") as fh:
             notice = fh.read()
-        for word in ("mistune", "BSD 3-Clause", "Pygments", "BSD 2-Clause", "tkinterdnd2", "Pillow", "Redistribution and use"):
+        for word in ("mistune", "BSD 3-Clause", "Pygments", "BSD 2-Clause", "PySide6", "LGPL", "Redistribution and use"):
             self.assertIn(word, notice)
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = fh.read()
         for word in ("mistune", "BSD 3-Clause", "NOTICE", "Rendered view"):
             self.assertIn(word, readme)
-        with open(os.path.join(ROOT, "tektribe_text_viewer.spec"), encoding="utf-8") as fh:
+        with open(os.path.join(ROOT, "tekpad.spec"), encoding="utf-8") as fh:
             spec = fh.read()
         self.assertIn('collect_submodules("mistune")', spec)            # plug-ins are loaded by name, so PyInstaller needs the list
         self.assertIn("NOTICE", spec)
@@ -576,7 +581,7 @@ class HonestyTests(unittest.TestCase):
     def test_requirements_are_open_source_and_pinned(self):
         with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
             lines = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
-        self.assertEqual(sorted(l.split("==")[0] for l in lines), ["Pillow", "Pygments", "mistune", "tkinterdnd2"])
+        self.assertEqual(sorted(l.split("==")[0] for l in lines), ["PySide6-Essentials", "Pygments", "mistune"])
         self.assertTrue(all("==" in l for l in lines))
 
 
