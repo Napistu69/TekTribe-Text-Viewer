@@ -36,9 +36,17 @@ a = Analysis(
     hiddenimports=collect_submodules("pygments.lexers") + collect_submodules("mistune") + collect_submodules("tekpad"),
     excludes=["tkinter", "numpy", "scipy", "pandas", "matplotlib", "PyQt5", "PyQt6", "PySide2",
               "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.Qt3DCore", "PySide6.QtQuick3D",
-              "PySide6.QtMultimedia", "PySide6.QtPdf", "IPython", "pytest", "pydoc", "test", "lib2to3"],
+              "PySide6.QtMultimedia", "PySide6.QtPdf", "PySide6.QtNetwork", "IPython", "pytest", "pydoc", "test",
+              "lib2to3",
+              # Pillow arrives with cairosvg (only for drawing the icon) and Pygments' optional picture output;
+              # TekPad uses neither, and it is not in NOTICE.
+              "PIL", "cairosvg", "cairocffi"],
     noarchive=False,
 )
+# Not needed: Qt's software OpenGL fallback (20 MB; TekPad draws with the normal raster painter).
+DROP = {"opengl32sw.dll"}
+a.binaries = [b for b in a.binaries if os.path.basename(b[0]).lower() not in DROP]
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz, a.scripts, [], exclude_binaries=True,

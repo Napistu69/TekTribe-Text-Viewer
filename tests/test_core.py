@@ -578,6 +578,12 @@ class HonestyTests(unittest.TestCase):
         self.assertIn('collect_submodules("mistune")', spec)            # plug-ins are loaded by name, so PyInstaller needs the list
         self.assertIn("NOTICE", spec)
 
+    def test_windows_build_leaves_out_what_tekpad_does_not_use(self):
+        with open(os.path.join(ROOT, "tekpad.spec"), encoding="utf-8") as fh:
+            spec = fh.read()
+        for name in ('"tkinter"', '"PIL"', '"PySide6.QtNetwork"', '"opengl32sw.dll"'):
+            self.assertIn(name, spec)
+
     def test_requirements_are_open_source_and_pinned(self):
         with open(os.path.join(ROOT, "requirements.txt"), encoding="utf-8") as fh:
             lines = [l.strip() for l in fh if l.strip() and not l.startswith("#")]
