@@ -1,6 +1,6 @@
 # TekPad
 
-**Version 0.3.0** (not released yet) · MIT licence · Windows · formerly **TekTribe Text Viewer**
+**Version 0.3.0** · MIT licence · Windows · formerly **TekTribe Text Viewer**
 
 TekPad is a free notepad for Windows. It opens any text file in its own tab, colours code, shows Markdown as a
 proper page, and lets you edit and save. It never goes online unless you ask it to check for updates, and a file
@@ -36,7 +36,7 @@ only changes when you press Save.
 | ![Narrow window](docs/shots/narrow.png) | ![Overflow menu](docs/shots/overflow-menu.png) |
 
 ## Install
-**Windows:** once a 0.3.0 release is published, download the TekPad zip from the
+**Windows:** download `TekPad-0.3.0-win64.zip` from the
 [Releases page](https://github.com/Napistu69/TekTribe-Text-Viewer/releases), unzip it anywhere, and double-click
 `TekPad.exe` inside the folder. There is no installer. The exe isn't code-signed, so Windows SmartScreen may say
 "unknown publisher": choose *More info*, then *Run anyway*.

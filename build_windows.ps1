@@ -67,6 +67,9 @@ $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { throw "PyInstaller failed" }
 
+# LICENSE and NOTICE go right next to TekPad.exe (the README promises it), not only inside _internal
+foreach ($f in @("LICENSE", "NOTICE")) { Copy-Item -Force (Join-Path $Work $f) (Join-Path $Dist "TekPad\$f") }
+
 $Exe = Join-Path $Dist "TekPad\TekPad.exe"
 $Diag = Join-Path $Dist "TekPad\diagnose.json"
 Start-Process -FilePath $Exe -ArgumentList @("--diagnose", "`"$Diag`"") -Wait   # windowed exe: wait for it

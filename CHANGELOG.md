@@ -2,7 +2,7 @@
 
 All notable changes to TekPad (called TekTribe Text Viewer up to 0.2.0). Versions follow [semantic versioning](https://semver.org/).
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-11
 The app moves to the TekTribe glass look and is renamed **TekPad**. Every 0.2.0 feature is still here.
 
 ### Changed
