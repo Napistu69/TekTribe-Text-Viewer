@@ -388,13 +388,13 @@ def test_session_is_restored(app, isolated_config, tmp_path, make_window):
     win._quit_ok = True
     win.close()
     win2 = TekPadWindow(Settings.load(), restore=True, startup_checks=False)
+    make_window.keep(win2)
     try:
         assert win2.wait_idle()
         assert [os.path.basename(d.path) for d in win2.docs] == ["a.txt", "b.txt"]
         assert os.path.basename(win2.current_doc().path) == "a.txt"
     finally:
         win2._quit_ok = True
-        win2.close()
 
 
 def test_file_watching_offers_reload(make_window, tmp_path):
@@ -519,3 +519,15 @@ def test_about_has_github_and_overseer_links(make_window, monkeypatch):
     about.ov.click()
     assert opened == [URL_GITHUB, URL_OVERSEER]
     assert "Text Viewer" in " ".join(lb.text() for lb in about.findChildren(type(about.update_status)))
+
+
+def test_closed_windows_are_really_freed(app, make_window):
+    """Guards the test set-up itself: a window closed by the fixture must not linger (it slowed every later test)."""
+    from conftest import flush_deletes
+    from tekpad.gui.window import TekPadWindow
+    win = make_window()
+    win._quit_ok = True
+    win.close()
+    win.deleteLater()
+    flush_deletes()
+    assert not [w for w in QApplication.topLevelWidgets() if isinstance(w, TekPadWindow)]

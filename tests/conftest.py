@@ -39,6 +39,13 @@ def pump(secs: float = 0.15):
         time.sleep(0.005)
 
 
+def flush_deletes():
+    """Really delete widgets queued with deleteLater(). processEvents() alone never does this outside a running
+    event loop, so closed windows piled up and every later test got slower (all their timers and repaints)."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 def look(isolated_config, font_size=10, ui_scale=100, theme="tektribe"):
     """Set the glass kit's look (theme, text size in points, interface scale in %) for the next window."""
     from tekpad.gui.theme import Appearance, ThemeManager, set_manager
@@ -69,11 +76,18 @@ def make_window(app, isolated_config):
         made.append(win)
         return win
 
+    build.keep = made.append          # for windows a test makes itself, so they are cleaned up too
+
     yield build
+    import shiboken6
     for w in made:
+        if not shiboken6.isValid(w):         # the test already freed it
+            continue
         w._quit_ok = True
         for d in list(w.docs):
             d.qdoc.setModified(False)
         w.close()
         w.deleteLater()
-    pump(0.05)
+    flush_deletes()
+    pump(0.02)
+    flush_deletes()
