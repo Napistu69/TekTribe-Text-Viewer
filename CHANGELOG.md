@@ -1,6 +1,41 @@
 # Changelog
 
-All notable changes to TekTribe Text Viewer. Versions follow [semantic versioning](https://semver.org/).
+All notable changes to TekPad (called TekTribe Text Viewer up to 0.2.0). Versions follow [semantic versioning](https://semver.org/).
+
+## [0.3.0] - Unreleased
+The app moves to the TekTribe glass look and is renamed **TekPad**. Every 0.2.0 feature is still here.
+
+### Changed
+- **New name: TekPad** (was TekTribe Text Viewer), with a new ember notepad icon. The window title shows "Tek" in the
+  theme's gold and "Pad" in its ember red. The GitHub repository keeps its old name for now.
+- **Glass look** (Qt for Python / PySide6 instead of Tk), the same as TekGrab: frosted panels, the TekTribe themes,
+  text size and interface scale, your own colours. **It starts in TekTribe Ember**; the old Text Viewer colour theme
+  is not carried over.
+- **Shortcuts follow Notepad++:** Save all is now `Ctrl+Shift+S` and Save as is now `Ctrl+Alt+S` (in 0.2.0,
+  `Ctrl+Shift+S` was Save as).
+- **Settings live in `%APPDATA%\TekTribe\TekPad`.** On first start TekPad reads the Text Viewer settings once (recent
+  files, last tabs, view choices) and never changes the old file.
+- The Windows build is now a folder with `TekPad.exe` in it (starts faster than one big exe, and lets you swap the
+  LGPL Qt files as that licence allows).
+- Print: new, from the toolbar or `Ctrl+P`. Rendered view prints as dark text on white paper.
+
+### Added
+- **Notepad++-style toolbar:** New, Open, Save, Save all | Close, Close all | Print | Cut, Copy, Paste | Undo, Redo |
+  Find, Replace | Zoom in, Zoom out. Every button has a tooltip with its shortcut and greys out when there's nothing
+  to act on. Buttons that don't fit go into a **▾** menu at the end of the bar.
+- Settings → Updates, and the About screen's GitHub, overseer.ae and Check for updates buttons (the start-up check
+  stays off by default).
+- Tests for the toolbar, the ▾ menu at narrow widths, and the whole window at 28 pt and 200% scale (2560 and 2100
+  pixels wide): nothing overlaps and nothing is cut short except the status-bar path, which shows the whole path
+  when you hover it.
+
+### Fixed
+- **The Line numbers box and the view switch no longer overlap the quick buttons** on a narrow window (the 0.2.0
+  bug). They now sit on their own row under the toolbar, and that row wraps instead of overlapping.
+
+### Known limits
+- A paragraph separator character (U+2029) in a file is saved as a normal line break: the Qt text box uses that
+  character for its own line breaks. A test pins this behaviour.
 
 ## [0.2.0] - 2026-12-06
 The viewer becomes a light, Notepad-style editor. A file still only changes when you press Save.
